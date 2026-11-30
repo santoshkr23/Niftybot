@@ -606,6 +606,7 @@ def analyze(cs, pcr=None, inst=None):
                3: "no direction, small range - wait for a breakout",
                0: "trend not confirmed - be careful, smaller size"}[regime]
     reg_det = f"ADX {adx:.0f}  |  Chop {chop:.0f}  |  VWAP crosses {vcross}/12"
+    reg_det_plain = f"ADX (trend strength) {adx:.0f}  |  Chop (choppiness) {chop:.0f}  |  VWAP crosses {vcross}/12"
 
     # ---- breakout + retest (last RETEST_BARS candles)
     brk_up = brk_dn = None          # (level, bar) of the latest breakout above resistance / below support
@@ -638,8 +639,8 @@ def analyze(cs, pcr=None, inst=None):
         if lv is None:
             return ""
         if abs(lv - psy_below) < 0.01 or abs(lv - psy_above) < 0.01:
-            return f" (Psychological {lv:,.0f})"
-        for v, nm in ((pdh, "PDH"), (pdl, "PDL"), (pdc, "PDC"), (orh, "OR high"), (orl, "OR low")):
+            return f" (Psy - Psychological level {lv:,.0f})"
+        for v, nm in ((pdh, "PDH - Previous Day High"), (pdl, "PDL - Previous Day Low"), (pdc, "PDC - Previous Day Close"), (orh, "OR high - Opening Range high"), (orl, "OR low - Opening Range low")):
             if v is not None and abs(lv - v) < 0.01:
                 return f" ({nm} {lv:,.0f})"
         return f" ({lv:,.0f})"
@@ -707,7 +708,7 @@ def analyze(cs, pcr=None, inst=None):
         "orh": orh, "orl": orl, "inor": inor, "vw": vw, "e9": e9, "e21": e21, "rsi": rsi,
         "adx": adx, "adx_ok": adx_ok, "pcr": pcr, "s": s, "score": score, "bias": bias,
         "trend4": trend4, "sug4": sug4, "s_tl": s_tl, "regime": regime, "reg_txt": reg_txt,
-        "reg_why": reg_why, "reg_det": reg_det, "sup": sup, "res": res, "psy": psy, "psy_major": psy_major,
+        "reg_why": reg_why, "reg_det": reg_det, "reg_det_plain": reg_det_plain, "sup": sup, "res": res, "psy": psy, "psy_major": psy_major,
         "psy_below": psy_below, "psy_above": psy_above, "near_psy": min(psy, key=lambda x: abs(x - price)),
         "stl": stl, "rtl": rtl, "tl_events": tl_ev, "sv": sv, "rv": rv, "zones": zones,
         "pattern": candle_pattern(cs), "ok_ce": ok_ce, "ok_pe": ok_pe, "why_ce": why_ce, "why_pe": why_pe,
@@ -814,7 +815,7 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     ax.plot(xs, [a["e9"][k] for k in xs], color="#00bcd4", lw=1.1, label="EMA 9")
     ax.plot(xs, [a["e21"][k] for k in xs], color="#ab47bc", lw=1.1, label="EMA 21")
     pdc_s = a["S"]["pdc"]
-    ax.step(xs, [pdc_s[k] if pdc_s[k] else float("nan") for k in xs], where="post", color="#9e9e9e", lw=1.4, label="Prev close")
+    ax.step(xs, [pdc_s[k] if pdc_s[k] else float("nan") for k in xs], where="post", color="#9e9e9e", lw=1.4, label="PDC")
     lo = min(cs[k]["l"] for k in xs)
     hi = max(cs[k]["h"] for k in xs)
     pad = (hi - lo) * 0.08
@@ -1061,10 +1062,11 @@ class Bot:
             f"Option: {atm:.0f} {side}" + (f" @ ₹{ltp:.2f}" if ltp else "") + (f"  exp {self.expiry}" if self.expiry else ""),
             f"Setup: {tr['why']}",
             f"SL (spot): <b>{tr['sl']:,.2f}</b>   Target (spot): <b>{tr['tgt']:,.2f}</b>   R:R 1:{CFG['RR']:g}",
-            f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             f"BIAS {a['score']:+d}/10   4-check {a['trend4']:+d}/4   PCR {fmt(a['pcr'])}",
-            f"MARKET: {a['reg_txt']}  ({a['reg_det']})",
-            f"Support {fmt(a['sup'], 0)} | Resistance {fmt(a['res'], 0)} | Psy {a['psy_below']:,.0f}/{a['psy_above']:,.0f}",
+            f"MARKET: {a['reg_txt']}  ({a['reg_det_plain']})",
+            f"PDH (Previous Day High) {fmt(a['pdh'], 0)} | PDL (Previous Day Low) {fmt(a['pdl'], 0)}",
+            f"Support {fmt(a['sup'], 0)} | Resistance {fmt(a['res'], 0)} | Psy (Psychological levels) {a['psy_below']:,.0f}/{a['psy_above']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"])
 
     def close_trade(self, px, why, t=None):
@@ -1151,13 +1153,13 @@ class Bot:
                        else "PE side - wait for a pullback to VWAP / resistance / trendline and a RED candle close")
         return st, msg, why
 
-    def four_text(self, a, with_pcr=True):
+    def four_text(self, a, with_pcr=True, plain=False):
         p = a["s"]["pcr"]
         pcr_txt = ("neutral" if p == 0 else ("bullish" if p == 1 else "bearish") if a["sug4"] == 0
                    else "AGREES" if p == a["sug4"] else "DISAGREES - be careful")
         side = "BUY CE side" if a["sug4"] == 1 else "BUY PE side" if a["sug4"] == -1 else "MIXED - no trade"
         return (f"4-CHECK:  Trendline {ARW(a['s_tl'])}   VWAP {ARW(a['s']['vwap'])}   EMA 9/21 {ARW(a['s']['ema'])}   "
-                f"Prev close {ARW(a['s']['prev'])}   =  {a['trend4']:+d}/4  ->  {side}"
+                f"{'PDC (Previous Day Close)' if plain else 'Prev close'} {ARW(a['s']['prev'])}   =  {a['trend4']:+d}/4  ->  {side}"
                 + (f"   |   PCR {fmt(a['pcr'])} {pcr_txt}" if with_pcr else ""))
 
     def status_msg(self):
@@ -1167,14 +1169,16 @@ class Bot:
         b = a["bias"]
         lines = [f"📊 <b>{self.name} {self.spot or a['price']:,.2f}</b>  ({fmt(a['chg'])}%)   ⏰ {now_ist():%H:%M}",
                  f"{icon} <b>{msg}</b>", why,
-                 f"MARKET: <b>{a['reg_txt']}</b>  ({a['reg_det']})",
+                 f"MARKET: <b>{a['reg_txt']}</b>  ({a['reg_det_plain']})",
                  f"BIAS: <b>{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}</b> ({a['score']:+d}/10, need {CFG['BIAS_THR']})",
                  f"PCR: <b>{fmt(a['pcr'])}</b> " + ("bullish" if a["s"]["pcr"] > 0 else "bearish" if a["s"]["pcr"] < 0 else "neutral"),
                  f"Resistance <b>{fmt(a['res'], 0)}</b> | Support <b>{fmt(a['sup'], 0)}</b>",
-                 f"Psychological {a['psy_below']:,.0f} / {a['psy_above']:,.0f}   (nearest {a['near_psy']:,.0f})",
+                 f"Psy (Psychological levels) {a['psy_below']:,.0f} / {a['psy_above']:,.0f}   (nearest {a['near_psy']:,.0f})",
+                 f"PDH (Previous Day High) {fmt(a['pdh'], 0)} | PDL (Previous Day Low) {fmt(a['pdl'], 0)} | "
+                 f"PDC (Previous Day Close) {fmt(a['pdc'], 0)}",
                  f"VWAP {fmt(a['vw'][-1])} {'Above' if a['price'] > a['vw'][-1] else 'Below'} | EMA 9/21 "
                  f"{'Up' if a['s']['ema'] > 0 else 'Down'} | RSI {fmt(a['rsi'][-1], 0)}",
-                 self.four_text(a).replace("   ", " ")]
+                 self.four_text(a, plain=True).replace("   ", " ")]
         if self.trade:
             tr = self.trade
             lines.append(f"📌 In trade: {tr['side']} from {tr['entry']:,.2f} | SL {tr['sl']:,.2f} | T {tr['tgt']:,.2f}")
@@ -1444,14 +1448,14 @@ class Bot:
             if near:
                 cw = max(near, key=lambda k: near[k]["ce_oi"])
                 pw = max(near, key=lambda k: near[k]["pe_oi"])
-                walls = f"\nCall wall (max CE OI) {cw:,.0f} | Put wall (max PE OI) {pw:,.0f}"
+                walls = f"\nCall wall (most call sellers) {cw:,.0f} | Put wall (most put sellers) {pw:,.0f}"
                 if side == "CE" and price > cw:
                     walls += "\n🔥 Price above the CALL WALL - call writers trapped (short covering)"
                 if side == "PE" and price < pw:
                     walls += "\n🔥 Price below the PUT WALL - put writers trapped"
         return "\n".join([
             f"💥 <b>EXPIRY MOVE - {self.name} {side}</b>  ({'breaks day HIGH' if ce else 'breaks day LOW'} {day_hi if ce else day_lo:,.2f})",
-            f"Spot {price:,.2f}   ADX {a['adx']:.0f}   VWAP {'above' if ce else 'below'}   EMA 9/21 {'up' if ce else 'down'}",
+            f"Spot {price:,.2f}   ADX (trend strength) {a['adx']:.0f}   VWAP {'above' if ce else 'below'}   EMA 9/21 {'up' if ce else 'down'}",
             f"Strike to watch: <b>{strike:,.0f} {side}</b>" + (f" @ ₹{prem:.2f}" + (" (cheap)" if cheap else " (not cheap)") if prem else ""),
             f"Expiry: {self.expiry_text()}" + walls,
             "⚠️ <i>Expiry options can multiply fast but very often go to ZERO. Use only money you can lose, "

@@ -16,7 +16,7 @@ previous-day high/low/close, psychological round numbers every 100, ★ every 50
 
 ## Install (Ubuntu VPS, as root)
 ```bash
-cd /root && git clone https://github.com/santoshkr23/Nifybot.git nifty-bot
+cd /root && git clone https://github.com/santoshkr23/Niftybot.git nifty-bot
 cd nifty-bot && bash install.sh
 nano nifty-bot.env          # Telegram token, chat id, dashboard password
 systemctl restart nifty-bot

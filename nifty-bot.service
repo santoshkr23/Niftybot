@@ -1,0 +1,13 @@
+[Unit]
+Description=NIFTY option buying bot v2
+After=network-online.target
+
+[Service]
+WorkingDirectory=/root/nifty-bot
+EnvironmentFile=/root/nifty-bot/nifty-bot.env
+ExecStart=/root/nifty-bot/venv/bin/python -u nifty_bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

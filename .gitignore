@@ -1,0 +1,6 @@
+nifty-bot.env
+*.env
+candles.csv
+chart.png
+venv/
+__pycache__/

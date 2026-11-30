@@ -16,6 +16,10 @@ See README.md. Mechanical signals on the underlying, NOT financial advice.
 """
 import csv
 import gzip
+import html
+import re
+import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 import datetime as dt
 import hmac
 import io
@@ -62,7 +66,9 @@ CFG = {
     "SL_ATR_MIN": 1.0, "SL_BUF_ATR": 0.3, "RR": 2.0,
     "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
                       "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
-    "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX").split(",") if x.strip()],
+    "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX,CRUDEOIL").split(",") if x.strip()],
+    "NEWS_MINUTES": float(E("NEWS_MINUTES", "30")),     # news + trend summary on Telegram (0 = off)
+    "TG_COMMANDS": E("TG_COMMANDS", "1") == "1",        # /nifty /crude /news ... in Telegram
     "STATUS_SYMBOLS": [x.strip().upper() for x in E("STATUS_SYMBOLS", "NIFTY").split(",") if x.strip()],
     # expiry-day momentum ("bumper") alert
     "EXPIRY_ALERTS": E("EXPIRY_ALERTS", "1") == "1",
@@ -76,6 +82,21 @@ CFG = {
     "STRIKE_STEP": 50,
 }
 
+OPEN_T, CLOSE_T = dt.time(9, 15), dt.time(15, 30)
+OR_END = dt.time(9, 30)      # opening range 09:15-09:30
+T = lambda h, m=0: dt.time(h, m)
+# trading sessions (IST)
+SESS_EQ = {"open": OPEN_T, "close": CLOSE_T, "or_end": OR_END, "entry_from": T(10), "entry_to": T(15),
+           "late": T(15), "sqoff": T(15, 15), "exp_from": T(12, 30), "exp_to": T(15)}
+SESS_MCX = {"open": T(9), "close": T(23, 55), "or_end": T(9, 15), "entry_from": T(9, 30), "entry_to": T(23, 0),
+            "late": T(23, 0), "sqoff": T(23, 20), "exp_from": None, "exp_to": None}
+
+
+def mcx_close(d):
+    """MCX energy closes 23:55 while the US is on winter time (Nov-Mar), else 23:30."""
+    return T(23, 55) if d.month in (11, 12, 1, 2, 3) else T(23, 30)
+
+
 # Index settings. Lot sizes change from time to time - verify on NSE/BSE.
 # psy = psychological step (Pine auto: >50000 -> 500, >20000 -> 100), cheap = max premium for the expiry alert.
 INSTRUMENTS = {
@@ -87,10 +108,15 @@ INSTRUMENTS = {
                  "step": 50, "lot": 60, "psy": 100, "psy_major": 500, "cheap": 30},
     "SENSEX": {"nse_index": None, "oc": None, "yahoo": "^BSESN", "step": 100, "lot": 20,
                "psy": 500, "psy_major": 1000, "cheap": 80, "expiry_weekday": 3},   # BSE weekly expiry: Thursday
+    # MCX crude oil (Rs/barrel). No free MCX feed: price = WTI crude (CL=F) x USD/INR, close to MCX but not exact.
+    "CRUDEOIL": {"nse_index": None, "oc": None, "yahoo": "CL=F", "fx": "USDINR=X", "step": 50, "lot": 100,
+                 "psy": 100, "psy_major": 500, "cheap": 30, "sess": SESS_MCX, "news": "crude"},
 }
+for _v in INSTRUMENTS.values():
+    _v.setdefault("sess", SESS_EQ)
+    _v.setdefault("news", "market")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
-OPEN_T, CLOSE_T = dt.time(9, 15), dt.time(15, 30)
-OR_END = dt.time(9, 30)      # opening range 09:15-09:30
+
 log = logging.getLogger("nifty")
 
 
@@ -202,36 +228,77 @@ class NSE:
         return {"expiry": expiry, "spot": spot, "chain": chain, "pcr": tpe / tce if tce else None}
 
 
+def yf_frame(ticker, period, interval):
+    import yfinance as yf
+    df = yf.download(ticker, period=period, interval=interval, progress=False, auto_adjust=False)
+    if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+        df.columns = df.columns.get_level_values(0)
+    return df.dropna()
+
+
 def yahoo_last(ticker):
-    """Latest price from Yahoo (used for SENSEX, which NSE does not publish)."""
+    """Latest price from Yahoo (SENSEX, crude oil, USD/INR)."""
     try:
         import yfinance as yf
-        df = yf.download(ticker, period="1d", interval="1m", progress=False, auto_adjust=False)
-        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna()
+        v = yf.Ticker(ticker).fast_info["last_price"]
+        if v and v == v:
+            return float(v)
+    except Exception:  # noqa
+        pass
+    try:
+        df = yf_frame(ticker, "1d", "1m")
         return float(df["Close"].iloc[-1]) if len(df) else None
     except Exception:  # noqa
         return None
 
 
-def load_history(name, ticker):
+def fx_rates(fx):
+    """date -> daily close of a currency pair (e.g. USD/INR)."""
+    if not fx:
+        return None
+    try:
+        df = yf_frame(fx, "1y", "1d")
+        return {ts.date(): float(r["Close"]) for ts, r in df.iterrows()}
+    except Exception as e:  # noqa
+        log.warning("FX %s failed: %s", fx, e)
+        return {}
+
+
+def yahoo_rows(df, sess, rates=None, finished=True, tf=5):
+    """Yahoo frame -> candles in IST, inside the trading session, optionally x USD/INR."""
+    out, last_rate = [], None
+    days = sorted(rates) if rates else []
+    for ts, r in df.iterrows():
+        t = ts.tz_convert("Asia/Kolkata").tz_localize(None).to_pydatetime()
+        if t.weekday() >= 5 or not (sess["open"] <= t.time() < sess["close"]):
+            continue
+        if finished and t + dt.timedelta(minutes=tf) > now_ist():
+            continue  # unfinished candle
+        k = 1.0
+        if rates is not None:
+            rate = rates.get(t.date())
+            if rate is None:                                 # weekend / holiday: last known rate
+                prev = [d for d in days if d <= t.date()]
+                rate = rates[prev[-1]] if prev else (rates[days[0]] if days else last_rate)
+            if not rate:
+                continue
+            k = last_rate = rate
+        out.append({"t": t, "o": float(r["Open"]) * k, "h": float(r["High"]) * k, "l": float(r["Low"]) * k,
+                    "c": float(r["Close"]) * k, "vw": None})
+    return out
+
+
+def load_history(name, ticker, fx=None, sess=None):
     """Last 60 days of 5-min candles (Yahoo) merged with our own saved candles."""
+    sess = sess or SESS_EQ
     out = {}
     try:
-        import yfinance as yf
-        df = yf.download(ticker, period="60d", interval="5m", progress=False, auto_adjust=False)
-        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-            df.columns = df.columns.get_level_values(0)
-        for ts, r in df.iterrows():
-            t = ts.tz_convert("Asia/Kolkata").tz_localize(None).to_pydatetime()
-            if t + dt.timedelta(minutes=CFG["TF_MIN"]) > now_ist():
-                continue  # unfinished candle
-            out[t] = {"t": t, "o": float(r["Open"]), "h": float(r["High"]),
-                      "l": float(r["Low"]), "c": float(r["Close"]), "vw": None}
+        rates = fx_rates(fx)
+        for c in yahoo_rows(yf_frame(ticker, "60d", "5m"), sess, rates):
+            out[c["t"]] = c
         log.info("%s: loaded %d candles from Yahoo", name, len(out))
     except Exception as e:  # noqa
-        log.warning("Yahoo history failed: %s", e)
+        log.warning("%s: Yahoo history failed: %s", name, e)
     path = os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}.csv")
     if os.path.exists(path):
         with open(path) as f:
@@ -242,20 +309,13 @@ def load_history(name, ticker):
     return [out[k] for k in sorted(out)]
 
 
-def load_hourly(ticker):
+def load_hourly(ticker, fx=None, sess=None):
     """6 months of 1-hour candles (Yahoo) for the long chart."""
+    sess = sess or SESS_EQ
     try:
-        import yfinance as yf
-        df = yf.download(ticker, period="6mo", interval="1h", progress=False, auto_adjust=False)
-        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-            df.columns = df.columns.get_level_values(0)
-        out = []
-        for ts, r in df.dropna().iterrows():
-            t = ts.tz_convert("Asia/Kolkata").tz_localize(None).to_pydatetime()
-            out.append({"t": t, "o": float(r["Open"]), "h": float(r["High"]), "l": float(r["Low"]),
-                        "c": float(r["Close"]), "vw": None})
-        log.info("Loaded %d hourly candles", len(out))
-        return out
+        out = yahoo_rows(yf_frame(ticker, "6mo", "1h"), sess, fx_rates(fx), tf=60)
+        log.info("%s: loaded %d hourly candles", ticker, len(out))
+        return agg(out, 60, sess["open"])
     except Exception as e:  # noqa
         log.warning("Yahoo hourly failed: %s", e)
         return []
@@ -472,8 +532,10 @@ def chop_s(cs, n=14):
     return out
 
 
-def compute(cs):
+def compute(cs, sess=None):
     """All per-candle series used by signals, dashboard and scanner."""
+    sess = sess or SESS_EQ
+    or_end, open_t = sess["or_end"], sess["open"]
     n = len(cs)
     cl = [c["c"] for c in cs]
     atr, adx, pdi, mdi = atr_adx_s(cs, 14)
@@ -484,7 +546,7 @@ def compute(cs):
     for c in cs:
         d = days.setdefault(c["t"].date(), {"h": c["h"], "l": c["l"], "c": c["c"], "orh": None, "orl": None})
         d["h"], d["l"], d["c"] = max(d["h"], c["h"]), min(d["l"], c["l"]), c["c"]
-        if c["t"].time() < OR_END:
+        if c["t"].time() < or_end:
             d["orh"] = c["h"] if d["orh"] is None else max(d["orh"], c["h"])
             d["orl"] = c["l"] if d["orl"] is None else min(d["orl"], c["l"])
     dl = sorted(days)
@@ -492,13 +554,13 @@ def compute(cs):
     S["pdc"] = [prev.get(c["t"].date(), {}).get("c") for c in cs]
     S["pdh"] = [prev.get(c["t"].date(), {}).get("h") for c in cs]
     S["pdl"] = [prev.get(c["t"].date(), {}).get("l") for c in cs]
-    S["inor"] = [c["t"].time() < OR_END for c in cs]
+    S["inor"] = [c["t"].time() < or_end for c in cs]
     S["orh"] = [days[c["t"].date()]["orh"] for c in cs]
     S["orl"] = [days[c["t"].date()]["orl"] for c in cs]
     # higher timeframe (15-min) trend: previous finished 15-min close vs its EMA 21
     keys, c15, idx = [], [], []
     for c in cs:
-        k = (c["t"].date(), int((c["t"] - dt.datetime.combine(c["t"].date(), OPEN_T)).total_seconds() // 900))
+        k = (c["t"].date(), int((c["t"] - dt.datetime.combine(c["t"].date(), open_t)).total_seconds() // 900))
         if not keys or keys[-1] != k:
             keys.append(k)
             c15.append(c["c"])
@@ -519,10 +581,11 @@ def sgn(cond_up, cond_dn):
 # ============================================================ analysis (port of the Pine script)
 def analyze(cs, pcr=None, inst=None):
     inst = inst or INSTRUMENTS["NIFTY"]
+    sess = inst["sess"]
     n = len(cs)
     if n < 40:
         return None
-    S = compute(cs)
+    S = compute(cs, sess)
     i = n - 1
     c, p = cs[i], cs[i - 1]
     price = c["c"]
@@ -533,7 +596,7 @@ def analyze(cs, pcr=None, inst=None):
     buf = price * CFG["ZONE_PCT"] / 100
     start = max(0, n - CFG["HIST_CANDLES"])
     t = c["t"].time()
-    inor = t < OR_END
+    inor = t < sess["or_end"]
     orh, orl = S["orh"][i], S["orl"][i]
 
     # psychological levels
@@ -756,7 +819,7 @@ def scan_symbol(cs):
     for k in range(max(30, n - 300), n):
         st = setup(k)
         t = cs[k]["t"].time()
-        if st != 0 and st != prev_set and CFG["ENTRY_FROM"] <= t < CFG["ENTRY_TO"]:
+        if st != 0 and st != prev_set and SESS_EQ["entry_from"] <= t < SESS_EQ["entry_to"]:
             last, ago = st, n - 1 - k
         prev_set = st
     sc = score(n - 1)
@@ -899,7 +962,8 @@ def tg_text(text):
     if tok and chat:
         try:
             requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                          data={"chat_id": chat, "text": text, "parse_mode": "HTML"}, timeout=15)
+                          data={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML",
+                                "disable_web_page_preview": "true"}, timeout=15)
         except requests.RequestException as e:
             log.error("Telegram: %s", e)
 
@@ -920,17 +984,17 @@ def tg_photo(png, caption):
         log.error("Telegram photo: %s", e)
 
 
-def floor_t(t, tf):
+def floor_t(t, tf, open_t=OPEN_T):
     if tf == 5:
         return t
-    s = dt.datetime.combine(t.date(), OPEN_T)
+    s = dt.datetime.combine(t.date(), open_t)
     return s + dt.timedelta(minutes=int((t - s).total_seconds() // 60) // tf * tf)
 
 
-def agg(cs, tf):
+def agg(cs, tf, open_t=OPEN_T):
     out = []
     for c in cs:
-        b = floor_t(c["t"], tf)
+        b = floor_t(c["t"], tf, open_t)
         if out and out[-1]["t"] == b:
             o = out[-1]
             o["h"], o["l"], o["c"] = max(o["h"], c["h"]), min(o["l"], c["l"]), c["c"]
@@ -950,6 +1014,7 @@ BOTS = {}
 class Bot:
     def __init__(self, name="NIFTY", demo=False):
         self.name, self.inst = name, INSTRUMENTS[name]
+        self.sess = self.inst["sess"]
         self.demo = demo
         self.exp_alerts = {}
         self.cs, self.a = [], None
@@ -977,9 +1042,9 @@ class Bot:
         return t is None or self.bars_since(t) > CFG["COOL_BARS"]
 
     def time_flags(self, t):
-        early = t < CFG["ENTRY_FROM"]
-        late = t >= CFG["LATE_FROM"]
-        sqoff = t >= CFG["SQUARE_OFF"]
+        early = t < self.sess["entry_from"]
+        late = t >= self.sess["late"]
+        sqoff = t >= self.sess["sqoff"]
         return early, late, sqoff
 
     # ---- candle close
@@ -1025,7 +1090,8 @@ class Bot:
             if not setup:
                 continue
             if early:
-                events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER BEFORE 10 AM")
+                events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER "
+                              f"BEFORE {self.sess['entry_from']:%H:%M}")
                 break
             if late or sqoff:
                 break
@@ -1121,12 +1187,13 @@ class Bot:
             why = f"Follow your plan  |  SL {fmt(tr['sl'])}  |  Target {fmt(tr['tgt'])}"
         else:
             st, msg = 0, "DON'T ENTER NOW"
-            if not self.demo and (now.weekday() >= 5 or not (OPEN_T <= t < CLOSE_T)):
+            ef, lt = self.sess["entry_from"], self.sess["late"]
+            if not self.demo and (now.weekday() >= 5 or not (self.sess["open"] <= t < self.sess["close"])):
                 why = "Market closed - showing the last session"
-            elif t < CFG["ENTRY_FROM"]:
-                why = "Before 10 AM - let the market settle"
+            elif t < ef:
+                why = f"Before {ef:%H:%M} - let the market settle"
             elif late or sqoff:
-                why = "After 3 PM - too late for a new trade"
+                why = f"After {lt:%H:%M} - too late for a new trade"
             elif not day_ok:
                 why = f"{self.losses} losing trades today - stop for today, protect your capital"
             elif (b == 1 and not self.cool("CE")) or (b == -1 and not self.cool("PE")):
@@ -1196,7 +1263,7 @@ class Bot:
         """All candles of a timeframe (5 / 15 / 60 minutes)."""
         if tf == 5:
             return self.cs
-        bars = agg(self.cs, tf)
+        bars = agg(self.cs, tf, self.sess["open"])
         if tf == 60 and self.old60 and bars:
             first = bars[0]["t"].date()
             bars = [b for b in self.old60 if b["t"].date() < first] + bars
@@ -1258,7 +1325,7 @@ class Bot:
                 return {"ready": False}
         ts = lambda t: int((t - dt.datetime(1970, 1, 1)).total_seconds())
         r2 = lambda x: None if x is None else round(x, 2)
-        fl = lambda t: floor_t(t, tf)
+        fl = lambda t: floor_t(t, tf, self.sess["open"])
         live = None
         if cur:
             b = fl(cur["t"])
@@ -1325,7 +1392,7 @@ class Bot:
         rw = (abs(tr["tgt"] - tr["entry"]) if tr else cur_risk * CFG["RR"]) * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
         day_ok = self.losses < CFG["MAX_LOSSES_DAY"]
         t = now_ist().time()
-        early = t < CFG["ENTRY_FROM"] and not self.demo
+        early = t < self.sess["entry_from"] and not self.demo
         sv, rv = a["sv"], a["rv"]
         tl_txt = (("Sup " + fmt(sv) + (" BROKEN" if a["stl"]["broken"] else "")) if sv else "Sup -") + "  |  " + \
                  (("Res " + fmt(rv) + (" BROKEN" if a["rtl"]["broken"] else "")) if rv else "Res -")
@@ -1346,7 +1413,7 @@ class Bot:
             ["Trendlines", tl_txt, col(a["s_tl"])],
         ]
         right = [
-            ["Status", "Before 10 AM - NO ENTRY" if early and not tr else self.status, "up" if tr and tr["side"] == "CE" else "dn" if tr else "w"],
+            ["Status", f"Before {self.sess['entry_from']:%H:%M} - NO ENTRY" if early and not tr else self.status, "up" if tr and tr["side"] == "CE" else "dn" if tr else "w"],
             ["Entry (spot)", fmt(tr["entry"]) if tr else "-", "w"],
             ["Stoploss (spot)", fmt(tr["sl"]) if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
             ["Target (spot)", fmt(tr["tgt"]) if tr else "-", "up"],
@@ -1357,7 +1424,8 @@ class Bot:
             ["Resistance", fmt(a["res"]), "dn"],
             ["Support", fmt(a["sup"]), "up"],
             ["Psychology", f"{a['psy_below']:,.0f} / {a['psy_above']:,.0f}", "nt"],
-            ["Entry rule", "DON'T ENTER BEFORE 10 AM - wait" if early else "After 10 AM - entries allowed", "or" if early else "up"],
+            ["Entry rule", f"DON'T ENTER BEFORE {self.sess['entry_from']:%H:%M} - wait" if early
+             else f"After {self.sess['entry_from']:%H:%M} - entries allowed", "or" if early else "up"],
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
             ["5-min candle", a["pattern"], "w"],
             ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],
@@ -1366,7 +1434,6 @@ class Bot:
 
     def scanner_table(self, a=None):
         t = now_ist().time()
-        early = t < CFG["ENTRY_FROM"] and not self.demo
         rows = []
         for name, bot in BOTS.items():
             if bot is self:
@@ -1378,14 +1445,16 @@ class Bot:
             last = next((tr for tr in reversed(bot.trades)), None)
             ago = bot.bars_since(last["t"]) if last else None
             sig = ("CE candidate" if last["side"] == "CE" else "PE candidate") if last else "-"
+            early = t < bot.sess["entry_from"] and t >= bot.sess["open"] and not self.demo
             rows.append([name, fmt(bot.spot or ba["price"]), ba["chg"],
                          f"{ba['score']:+d}/10", ba["bias"],
-                         "Before 10 AM - no entry" if early else sig + (f"  ({ago} bars ago)" if last else "")])
+                         "Before entry time - no entry" if early else sig + (f"  ({ago} bars ago)" if last else "")])
         for name, r in SCAN_ROWS:
             if r is None:
                 rows.append([name, "-", None, "-", 0, "No data - check symbol"])
                 continue
             sg = ("CE candidate" if r["last"] == 1 else "PE candidate" if r["last"] == -1 else "-")
+            early = SESS_EQ["open"] <= t < SESS_EQ["entry_from"] and not self.demo
             rows.append([name, fmt(r["price"]), r["chg"], f"{r['score']:+d}/8", r["bias"],
                          "Before 10 AM - no entry" if early else sg + (f"  ({r['ago']} bars ago)" if r["ago"] is not None else "")])
         return rows
@@ -1419,7 +1488,9 @@ class Bot:
             return None
         c, p = w[-1], w[-2]
         d, t = c["t"].date(), c["t"].time()
-        if not self.is_expiry(d) or not (self.demo or CFG["EXPIRY_FROM"] <= t < CFG["EXPIRY_TO"]):
+        if self.sess["exp_from"] is None:
+            return None
+        if not self.is_expiry(d) or not (self.demo or self.sess["exp_from"] <= t < self.sess["exp_to"]):
             return None
         today = [x for x in w[:-1] if x["t"].date() == d]
         if len(today) < 6:
@@ -1464,9 +1535,12 @@ class Bot:
 
 
 # ============================================================ demo (fake data)
-def walk(n, px, seed):
+def walk(n, px, seed, sess=None):
+    sess = sess or SESS_EQ
+    op, cl = sess["open"], sess["close"]
+    per_day = int((dt.datetime.combine(dt.date.today(), cl) - dt.datetime.combine(dt.date.today(), op)).total_seconds() // 300)
     rnd = random.Random(seed)
-    out, tt, drift = [], dt.datetime.combine(now_ist().date() - dt.timedelta(days=n // 75 + 1), OPEN_T), 0.0
+    out, tt, drift = [], dt.datetime.combine(now_ist().date() - dt.timedelta(days=n // per_day + 1), op), 0.0
     for k in range(n):
         if k % 22 == 0:
             drift = rnd.choice([-7, -4, 0, 4, 7]) * px / 26000
@@ -1476,17 +1550,17 @@ def walk(n, px, seed):
                     "l": min(o, c) - abs(rnd.gauss(0, 6 * px / 26000)), "c": c, "vw": None})
         px = c
         tt += dt.timedelta(minutes=5)
-        if tt.time() >= CLOSE_T:
-            tt = dt.datetime.combine(tt.date() + dt.timedelta(days=1), OPEN_T)
+        if tt.time() >= cl or tt.time() < op:
+            tt = dt.datetime.combine(tt.date() + dt.timedelta(days=1), op)
     return out
 
 
 def run_demo_all(candles=900, notify_last=40):
     global SCAN_ROWS
-    start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000}
+    start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000, "CRUDEOIL": 5600}
     for j, name in enumerate(CFG["SYMBOLS"]):
         bot = BOTS[name] = Bot(name, demo=True)
-        allc = walk(candles, float(start_px.get(name, 20000)), 11 + j)
+        allc = walk(candles, float(start_px.get(name, 20000)), 11 + j, bot.sess)
         step = bot.inst["step"]
         for k, c in enumerate(allc):
             bot.on_tick(c["l"], c["h"], c["t"])
@@ -1519,6 +1593,220 @@ def wait_for_market():
                 nxt += dt.timedelta(days=1)
         log.info("Market closed. Waiting until %s IST", nxt)
         time.sleep(min(600, max(5, (nxt - n).total_seconds())))
+
+
+# ============================================================ news + trend suggestions (Telegram)
+GN = "https://news.google.com/rss/search?hl=en-IN&gl=IN&ceid=IN:en&q="
+NEWS_FEEDS = {
+    "market": [x for x in E("NEWS_MARKET_FEEDS", GN + "Nifty+OR+Sensex+OR+%22stock+market%22+when:1d,"
+               "https://economictimes.indiatimes.com/markets/rssfeeds/1977021501.cms,"
+               "https://www.moneycontrol.com/rss/marketreports.xml").split(",") if x],
+    "crude": [x for x in E("NEWS_CRUDE_FEEDS", GN + "%22crude+oil%22+price+when:1d,"
+              "https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms").split(",") if x],
+}
+# headline keywords -> rough mood (+ = good for prices, - = bad). Simple and transparent, not a forecast.
+MOOD_WORDS = {
+    "market": ({"rally", "rallies", "surge", "surges", "soar", "soars", "jump", "jumps", "gain", "gains", "climb",
+                "climbs", "rise", "rises", "higher", "record high", "rebound", "rebounds", "recover", "recovers",
+                "bull", "bulls", "bullish", "buying", "inflows", "rate cut", "upgrade", "positive", "strong", "green"},
+               {"fall", "falls", "slump", "slumps", "crash", "crashes", "plunge", "plunges", "drop", "drops",
+                "decline", "declines", "lower", "sell-off", "selloff", "selling", "outflows", "weak", "bear",
+                "bears", "bearish", "slide", "slides", "tumble", "tumbles", "loss", "losses", "fear", "fears",
+                "war", "tension", "tensions", "rate hike", "downgrade", "red", "worst", "sink", "sinks"}),
+    "crude": ({"rise", "rises", "rally", "jump", "jumps", "surge", "surges", "gain", "gains", "higher", "climb",
+               "climbs", "supply cut", "output cut", "cuts output", "opec+ cut", "sanctions", "tension", "tensions",
+               "war", "attack", "draw", "drawdown", "inventories fall", "stocks fall", "shortage", "bullish"},
+              {"fall", "falls", "drop", "drops", "slump", "slumps", "plunge", "plunges", "decline", "declines",
+               "lower", "slide", "slides", "glut", "surplus", "build", "inventories rise", "stocks rise",
+               "output hike", "raise output", "boost output", "demand worries", "weak demand", "ceasefire",
+               "bearish", "tumble", "tumbles", "sink", "sinks"}),
+}
+_news_cache = {}
+
+
+def fetch_news(kind, limit=6):
+    hit = _news_cache.get(kind)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    items, seen = [], set()
+    cutoff = now_ist() - dt.timedelta(hours=24)
+    for url in NEWS_FEEDS.get(kind, []):
+        try:
+            r = requests.get(url, headers={"User-Agent": NSE.HEADERS["User-Agent"]}, timeout=10)
+            root = ET.fromstring(r.content)
+        except Exception as e:  # noqa
+            log.debug("news %s: %s", url, e)
+            continue
+        for it in root.iter("item"):
+            title = html.unescape((it.findtext("title") or "").strip())
+            link = (it.findtext("link") or "").strip()
+            src = (it.findtext("source") or "").strip()
+            if not src:
+                src = re.sub(r"^www\.", "", re.sub(r"^https?://([^/]+).*$", r"\1", url))
+            if " - " in title and title.rsplit(" - ", 1)[1].strip() == src:
+                title = title.rsplit(" - ", 1)[0]          # Google News adds " - Source"
+            try:
+                t = parsedate_to_datetime(it.findtext("pubDate")).astimezone(IST).replace(tzinfo=None)
+            except Exception:  # noqa
+                t = now_ist()
+            key = re.sub(r"[^a-z0-9]", "", title.lower())[:60]
+            if not title or key in seen or t < cutoff:
+                continue
+            seen.add(key)
+            items.append({"title": title, "link": link, "src": src, "t": t})
+    items.sort(key=lambda x: x["t"], reverse=True)
+    items = items[:limit]
+    _news_cache[kind] = (time.time(), items)
+    return items
+
+
+def news_mood(items, kind):
+    up, dn = MOOD_WORDS[kind]
+    score = 0
+    for it in items:
+        t = " " + re.sub(r"[^a-z0-9+\- ]", " ", it["title"].lower()) + " "
+        u = sum(1 for w in up if f" {w} " in t)
+        d = sum(1 for w in dn if f" {w} " in t)
+        it["mood"] = (u > d) - (d > u)
+        score += it["mood"]
+    label = "🟢 positive" if score >= 2 else "🔴 negative" if score <= -2 else "⚪ mixed"
+    return score, label
+
+
+def side_hint(bot, mood):
+    """One line: trend + which side (CE / PE) fits + strike to watch + what to do now."""
+    a = bot.a
+    if not a:
+        return f"<b>{bot.name}</b>: loading…"
+    price = bot.spot or a["price"]
+    b = a["bias"]
+    st, msg, why = bot.guide(a)
+    step = bot.inst["step"]
+    atm = round(price / step) * step
+    if b == 0:
+        side_txt = "no clear side - WAIT"
+    else:
+        side = "CE" if b == 1 else "PE"
+        prem = (bot.chain.get(float(atm)) or {}).get("ce_ltp" if side == "CE" else "pe_ltp")
+        side_txt = (f"<b>{'BUY CE (call)' if side == 'CE' else 'BUY PE (put)'} side</b> - watch {atm:,.0f} {side}"
+                    + (f" @ ₹{prem:.2f}" if prem else ""))
+        if (side == "CE" and mood <= -2) or (side == "PE" and mood >= 2):
+            side_txt += "  ⚠️ news is against this side"
+        elif (side == "CE" and mood >= 2) or (side == "PE" and mood <= -2):
+            side_txt += "  ✅ news agrees"
+    return (f"<b>{bot.name}</b> {price:,.2f} ({fmt(a['chg'])}%)  {a['reg_txt']}\n"
+            f"   Bias {a['score']:+d}/10 → {side_txt}\n   Now: {['⛔', '⏳', '✅', '📌'][st]} {msg}")
+
+
+def news_message():
+    kinds = sorted({b.inst["news"] for b in BOTS.values()})
+    news = {k: fetch_news(k) for k in kinds}
+    mood = {k: news_mood(news[k], k) for k in kinds}
+    lines = [f"📰 <b>NEWS &amp; TREND</b>   ⏰ {now_ist():%d-%b %H:%M} IST"]
+    lines.append("   ".join(f"{'Stocks' if k == 'market' else 'Crude'} news mood: <b>{mood[k][1]}</b> ({mood[k][0]:+d})"
+                           for k in kinds))
+    lines.append("")
+    for b in BOTS.values():
+        open_now = b.demo or (now_ist().weekday() < 5 and b.sess["open"] <= now_ist().time() < b.sess["close"])
+        lines.append(side_hint(b, mood[b.inst["news"]][0]) + ("" if open_now else "   (market closed)"))
+    for k in kinds:
+        if not news[k]:
+            continue
+        lines.append("")
+        lines.append(f"<b>{'Market' if k == 'market' else 'Crude oil'} headlines</b>")
+        for it in news[k][:5]:
+            dot = "🟢" if it.get("mood", 0) > 0 else "🔴" if it.get("mood", 0) < 0 else "▫️"
+            lines.append(f"{dot} <a href=\"{html.escape(it['link'], quote=True)}\">{html.escape(it['title'])}</a>"
+                         f" <i>({html.escape(it['src'])}, {it['t']:%H:%M})</i>")
+    lines.append("")
+    lines.append("<i>Side = indicators (bias /10). News mood = headline keywords, rough. "
+                 "Enter only on a BUY alert, with a stop-loss. Not advice.</i>")
+    return "\n".join(lines)
+
+
+def news_loop():
+    last = 0
+    while True:
+        n = now_ist()
+        open_any = n.weekday() < 5 and any(b.sess["open"] <= n.time() < b.sess["close"] for b in BOTS.values())
+        if open_any and time.time() - last >= CFG["NEWS_MINUTES"] * 60:
+            try:
+                tg_text(news_message())
+            except Exception as e:  # noqa
+                log.warning("news: %s", e)
+            last = time.time()
+        time.sleep(20)
+
+
+# ============================================================ Telegram commands
+ALIASES = {"crude": "CRUDEOIL", "crudeoil": "CRUDEOIL", "oil": "CRUDEOIL", "bank": "BANKNIFTY", "bn": "BANKNIFTY",
+           "fin": "FINNIFTY", "nifty50": "NIFTY"}
+HELP = ("🤖 <b>Commands</b>\n"
+        "/status - one-line view of every symbol\n"
+        "/news - headlines + which side (CE / PE) fits now\n"
+        "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
+        "/help - this list")
+
+
+def summary_message():
+    lines = [f"📋 <b>STATUS</b>   ⏰ {now_ist():%H:%M} IST"]
+    for b in BOTS.values():
+        if not b.a:
+            lines.append(f"<b>{b.name}</b>: loading…")
+            continue
+        st, msg, _ = b.guide(b.a)
+        bias = "CE side" if b.a["bias"] == 1 else "PE side" if b.a["bias"] == -1 else "no side"
+        lines.append(f"<b>{b.name}</b> {b.spot or b.a['price']:,.2f} ({fmt(b.a['chg'])}%)  {b.a['reg_txt']}  "
+                     f"| {bias} ({b.a['score']:+d}/10) | {['⛔', '⏳', '✅', '📌'][st]} {msg}")
+    return "\n".join(lines)
+
+
+def handle_command(text):
+    cmd = text.strip().split()[0].split("@")[0].lstrip("/").lower() if text.strip() else ""
+    sym = ALIASES.get(cmd, cmd.upper())
+    if cmd in ("start", "help"):
+        tg_text(HELP)
+    elif cmd == "news":
+        tg_text(news_message())
+    elif cmd == "status":
+        tg_text(summary_message())
+    elif sym in BOTS:
+        b = BOTS[sym]
+        if not b.a:
+            tg_text(f"{sym}: still loading data, try again in a minute.")
+            return
+        with b.lock:
+            png = b.png
+        tg_photo(png, b.status_msg())
+    else:
+        tg_text("I don't know that command.\n" + HELP)
+
+
+def command_loop():
+    tok, chat = CFG["TELEGRAM_TOKEN"], str(CFG["TELEGRAM_CHAT_ID"])
+    if not (tok and chat):
+        return
+    url = f"https://api.telegram.org/bot{tok}/getUpdates"
+    offset = None
+    try:                                   # skip messages sent while the bot was off
+        old = requests.get(url, params={"offset": -1, "timeout": 0}, timeout=15).json().get("result", [])
+        if old:
+            offset = old[-1]["update_id"] + 1
+    except Exception:  # noqa
+        pass
+    while True:
+        try:
+            r = requests.get(url, params={"timeout": 30, "offset": offset}, timeout=45).json()
+            for u in r.get("result", []):
+                offset = u["update_id"] + 1
+                m = u.get("message") or {}
+                if str(m.get("chat", {}).get("id")) != chat:      # only answer the owner
+                    continue
+                if (m.get("text") or "").startswith("/"):
+                    handle_command(m["text"])
+        except Exception as e:  # noqa
+            log.debug("telegram commands: %s", e)
+            time.sleep(5)
 
 
 # ============================================================ live data feed (all indices)
@@ -1554,15 +1842,52 @@ class Feed:
                 oc = self.nse.option_chain(inst["oc"])          # PCR even before the market opens
                 if oc:
                     bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
-            bot.cs = load_history(name, inst["yahoo"])
-            bot.old60 = load_hourly(inst["yahoo"])
+            bot.cs = load_history(name, inst["yahoo"], inst.get("fx"), bot.sess)
+            bot.old60 = load_hourly(inst["yahoo"], inst.get("fx"), bot.sess)
             if bot.cs:
                 bot.on_close(notify=False)
+
+    def mcx_loop(self, bot):
+        """Crude oil: MCX hours 09:00-23:30/23:55, price = WTI (Yahoo) x USD/INR, every 5 s."""
+        fx, was_open = (0, None), False
+        while True:
+            try:
+                now = now_ist()
+                t0 = time.time()
+                open_now = now.weekday() < 5 and bot.sess["open"] <= now.time() < mcx_close(now.date())
+                if not open_now:
+                    if was_open:
+                        if bot.cur:
+                            with bot.lock:
+                                bot.cs.append(bot.cur)
+                            save_candle(bot.name, bot.cur)
+                            bot.cur = None
+                            bot.on_close()
+                        if bot.trade:
+                            tg_text(bot.close_trade(bot.spot or bot.cs[-1]["c"], "Market closed", bot.cs[-1]["t"]))
+                        tg_text(f"🔔 {bot.name}: MCX closed {now:%d-%b %H:%M}.")
+                    was_open = False
+                    time.sleep(30)
+                    continue
+                if not was_open:
+                    tg_text(f"📡 {bot.name} started {now:%d-%b %H:%M} IST (MCX hours, price = WTI x USD/INR)")
+                    was_open = True
+                if t0 - fx[0] >= 300 or fx[1] is None:
+                    fx = (t0, yahoo_last(bot.inst["fx"]) or fx[1])
+                usd = yahoo_last(bot.inst["yahoo"])
+                if usd and fx[1]:
+                    self.push(bot, usd * fx[1], now, None)
+                if bot.name in CFG["STATUS_SYMBOLS"] and bot.a and t0 - bot.last_status >= CFG["STATUS_MINUTES"] * 60:
+                    bot.send_status()
+                    bot.last_status = t0
+            except Exception as e:  # noqa
+                log.warning("%s loop: %s", bot.name, e)
+            time.sleep(5)
 
     def push(self, bot, px, now, basis):
         tf = CFG["TF_MIN"]
         bot.spot = px
-        start = dt.datetime.combine(now.date(), OPEN_T)
+        start = dt.datetime.combine(now.date(), bot.sess["open"])
         b = start + dt.timedelta(minutes=int((now - start).total_seconds() // (tf * 60)) * tf)
         if bot.cs and b <= bot.cs[-1]["t"]:
             return
@@ -1584,10 +1909,22 @@ class Feed:
     def run(self):
         self.load()
         threading.Thread(target=self.scanner_loop, daemon=True).start()
-        names = list(self.bots)
+        for b in self.bots.values():
+            if b.sess is SESS_MCX:
+                threading.Thread(target=self.mcx_loop, args=(b,), daemon=True).start()
+        if CFG["NEWS_MINUTES"] > 0:
+            threading.Thread(target=news_loop, daemon=True).start()
+        if CFG["TG_COMMANDS"]:
+            threading.Thread(target=command_loop, daemon=True).start()
+        eq = {k: b for k, b in self.bots.items() if b.sess is SESS_EQ}
+        if not eq:
+            while True:
+                time.sleep(3600)
+        self.eq = eq
+        names = list(eq)
         while True:
             wait_for_market()
-            tg_text(f"📡 Bot started {now_ist():%d-%b %H:%M} IST — {', '.join(names)}")
+            tg_text(f"📡 Bot started {now_ist():%d-%b %H:%M} IST — {', '.join(names)}\nType /help for commands")
             last_chain, last_fut, basis = {}, {}, {}
             rr = 0
             while True:
@@ -1598,7 +1935,7 @@ class Feed:
                 # one option chain + one futures request per loop, round robin (keeps NSE requests low)
                 rr += 1
                 nm = names[rr % len(names)]
-                bot = self.bots[nm]
+                bot = eq[nm]
                 if bot.inst["oc"] and t0 - last_chain.get(nm, 0) >= CFG["CHAIN_SECONDS"]:
                     oc = self.nse.option_chain(bot.inst["oc"])
                     if oc:
@@ -1611,7 +1948,7 @@ class Feed:
                     if fut and fut["price"] and fut["vwap"] and px0:
                         basis[nm] = (fut["price"] - px0, fut["vwap"])
                     last_fut[nm] = t0
-                for name, b in self.bots.items():
+                for name, b in eq.items():
                     if b.inst["nse_index"]:
                         px = spots.get(b.inst["nse_index"])
                     else:                                  # SENSEX from Yahoo every 5 s
@@ -1624,7 +1961,7 @@ class Feed:
                         b.send_status()
                         b.last_status = t0
                 time.sleep(max(0.0, CFG["POLL_SECONDS"] - (time.time() - t0)))
-            for name, b in self.bots.items():
+            for name, b in eq.items():
                 if b.cur:
                     with b.lock:
                         b.cs.append(b.cur)

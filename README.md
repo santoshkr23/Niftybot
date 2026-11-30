@@ -30,7 +30,9 @@ psychological round numbers (Psy, ★ = major) and the opening range.
   Moneycontrol) with a rough news mood from headline keywords. For each symbol it shows which side fits (BUY CE / BUY PE / wait),
   the strike to watch, and whether to enter now.
 - **Commands** — type in your bot's chat: `/status`, `/news`, `/nifty`, `/banknifty`, `/finnifty`, `/sensex`, `/crude`, `/help`.
-  The bot answers only your chat ID.
+  The bot answers only the chat IDs in `TELEGRAM_CHAT_ID`.
+- **Share with others:** put several IDs in `TELEGRAM_CHAT_ID`, comma-separated, or add the bot to a Telegram group
+  and add the group's ID (type `/id` in the group to see it).
 
 ## Dashboard — `http://YOUR_SERVER_IP:8080`
 - NIFTY / BANKNIFTY / FINNIFTY / SENSEX / CRUDEOIL switch and 5m / 15m / 1H switch (1H = about 6 months of history)

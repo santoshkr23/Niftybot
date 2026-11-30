@@ -956,32 +956,41 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
 
 
 # ============================================================ Telegram
-def tg_text(text):
+def chat_ids():
+    """TELEGRAM_CHAT_ID can hold several IDs separated by commas (people or groups)."""
+    return [x.strip() for x in str(CFG["TELEGRAM_CHAT_ID"]).split(",") if x.strip()]
+
+
+def tg_text(text, chat=None):
     print("\n" + text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
-    tok, chat = CFG["TELEGRAM_TOKEN"], CFG["TELEGRAM_CHAT_ID"]
-    if tok and chat:
+    tok = CFG["TELEGRAM_TOKEN"]
+    for cid in ([chat] if chat else chat_ids()):
+        if not tok:
+            return
         try:
             requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                          data={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML",
+                          data={"chat_id": cid, "text": text[:4000], "parse_mode": "HTML",
                                 "disable_web_page_preview": "true"}, timeout=15)
         except requests.RequestException as e:
-            log.error("Telegram: %s", e)
+            log.error("Telegram %s: %s", cid, e)
 
 
-def tg_photo(png, caption):
+def tg_photo(png, caption, chat=None):
     print("\n" + caption.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
-    tok, chat = CFG["TELEGRAM_TOKEN"], CFG["TELEGRAM_CHAT_ID"]
-    if not (tok and chat) or not png:
-        if tok and chat:
-            tg_text(caption)
+    tok = CFG["TELEGRAM_TOKEN"]
+    if not tok:
         return
-    try:
-        cap = caption if len(caption) <= 1000 else caption[:990] + "…"
-        requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto",
-                      data={"chat_id": chat, "caption": cap, "parse_mode": "HTML"},
-                      files={"photo": ("chart.png", png, "image/png")}, timeout=30)
-    except requests.RequestException as e:
-        log.error("Telegram photo: %s", e)
+    if not png:
+        tg_text(caption, chat)
+        return
+    cap = caption if len(caption) <= 1000 else caption[:990] + "…"
+    for cid in ([chat] if chat else chat_ids()):
+        try:
+            requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto",
+                          data={"chat_id": cid, "caption": cap, "parse_mode": "HTML"},
+                          files={"photo": ("chart.png", png, "image/png")}, timeout=30)
+        except requests.RequestException as e:
+            log.error("Telegram photo %s: %s", cid, e)
 
 
 def floor_t(t, tf, open_t=OPEN_T):
@@ -1745,6 +1754,7 @@ HELP = ("🤖 <b>Commands</b>\n"
         "/status - one-line view of every symbol\n"
         "/news - headlines + which side (CE / PE) fits now\n"
         "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
+        "/id - show this chat's ID\n"
         "/help - this list")
 
 
@@ -1761,30 +1771,30 @@ def summary_message():
     return "\n".join(lines)
 
 
-def handle_command(text):
+def handle_command(text, chat=None):
     cmd = text.strip().split()[0].split("@")[0].lstrip("/").lower() if text.strip() else ""
     sym = ALIASES.get(cmd, cmd.upper())
     if cmd in ("start", "help"):
-        tg_text(HELP)
+        tg_text(HELP, chat)
     elif cmd == "news":
-        tg_text(news_message())
+        tg_text(news_message(), chat)
     elif cmd == "status":
-        tg_text(summary_message())
+        tg_text(summary_message(), chat)
     elif sym in BOTS:
         b = BOTS[sym]
         if not b.a:
-            tg_text(f"{sym}: still loading data, try again in a minute.")
+            tg_text(f"{sym}: still loading data, try again in a minute.", chat)
             return
         with b.lock:
             png = b.png
-        tg_photo(png, b.status_msg())
+        tg_photo(png, b.status_msg(), chat)
     else:
-        tg_text("I don't know that command.\n" + HELP)
+        tg_text("I don't know that command.\n" + HELP, chat)
 
 
 def command_loop():
-    tok, chat = CFG["TELEGRAM_TOKEN"], str(CFG["TELEGRAM_CHAT_ID"])
-    if not (tok and chat):
+    tok = CFG["TELEGRAM_TOKEN"]
+    if not (tok and chat_ids()):
         return
     url = f"https://api.telegram.org/bot{tok}/getUpdates"
     offset = None
@@ -1800,10 +1810,16 @@ def command_loop():
             for u in r.get("result", []):
                 offset = u["update_id"] + 1
                 m = u.get("message") or {}
-                if str(m.get("chat", {}).get("id")) != chat:      # only answer the owner
+                cid = str(m.get("chat", {}).get("id"))
+                text = m.get("text") or ""
+                if text.split("@")[0].strip().lower() == "/id":       # anyone can ask for their chat ID
+                    tg_text(f"This chat ID is <code>{cid}</code>\nAdd it to TELEGRAM_CHAT_ID on the server "
+                            "(comma-separated) to receive alerts here.", cid)
                     continue
-                if (m.get("text") or "").startswith("/"):
-                    handle_command(m["text"])
+                if cid not in chat_ids():                             # only listed people / groups
+                    continue
+                if text.startswith("/"):
+                    handle_command(text, cid)
         except Exception as e:  # noqa
             log.debug("telegram commands: %s", e)
             time.sleep(5)

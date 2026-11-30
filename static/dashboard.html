@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIFTY · OptBuy v14 bot</title>
+<script src="/static/lw.js"></script>
+<style>
+:root{--bg:#0f1218;--panel:rgba(22,26,34,.86);--line:#2a2f3a;--fg:#d0d4dc;--mu:#8a93a5;--up:#26d07c;--dn:#ff4d4f;--nt:#ffd54f;--or:#ff9800}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:13px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 10px;border-bottom:1px solid var(--line);background:#131722}
+.sym{font-weight:700;font-size:15px}
+.ohlc{font-variant-numeric:tabular-nums;color:var(--mu)} .ohlc b{color:var(--fg);font-weight:500}
+.grp{display:flex;gap:2px;background:#1c2130;border-radius:6px;padding:2px}
+.btn{background:transparent;color:var(--fg);border:0;padding:5px 9px;border-radius:5px;cursor:pointer;font:inherit}
+.btn:hover{background:#2a3142}.btn.on{background:#2962ff;color:#fff}
+.sp{flex:1} a{color:var(--mu);text-decoration:none}
+#layers{position:absolute;z-index:30;background:#1c2130;border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:none;right:10px;top:44px}
+#layers label{display:block;padding:3px 0;cursor:pointer;white-space:nowrap}
+#wrap{position:relative;display:flex;flex-direction:column}
+#cbox{position:relative;height:calc(100vh - 150px);min-height:360px;order:1}
+#chart{position:absolute;inset:0}
+#ov{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:3}
+.zone{position:absolute;border:1px solid;font-size:11px;padding:0 4px;white-space:nowrap;overflow:hidden}
+.z-res{border-color:#ff1744;background:rgba(255,23,68,.18);color:#ff8a80}
+.z-sup{border-color:#00e676;background:rgba(0,230,118,.16);color:#69f0ae}
+.z-buyce{border-color:#76ff03;background:rgba(118,255,3,.32);color:#fff}
+.z-buype{border-color:#e040fb;background:rgba(224,64,251,.35);color:#fff}
+#rsi{height:110px;order:2;border-top:1px solid var(--line)}
+/* banner */
+#banner{position:absolute;top:8px;left:8px;z-index:5;min-width:380px;text-align:center;box-shadow:0 4px 18px rgba(0,0,0,.45);border-radius:4px;overflow:hidden}
+#banner>div{padding:4px 12px}
+.b-msg{font-size:20px;font-weight:800;color:#fff;letter-spacing:.3px}
+.b-why{background:rgba(10,12,16,.88);color:#fff}
+.b-mkt,.b-four{color:#fff;font-size:12.5px}
+.st0 .b-msg{background:rgba(229,57,53,.95)} .st1 .b-msg{background:rgba(245,124,0,.95)}
+.st2ce .b-msg{background:#00a152} .st2pe .b-msg{background:#c51162} .st3 .b-msg{background:rgba(33,150,243,.95)}
+.r1{background:#1b8f3a}.r-1{background:#c62828}.r2{background:#ef6c00}.r3{background:#f9d71c;color:#111!important}.r0{background:#616161}
+.f1{background:rgba(46,160,67,.85)}.f-1{background:rgba(211,47,47,.85)}.f0{background:rgba(97,97,97,.85)}
+/* info table */
+#info{position:absolute;top:8px;right:72px;z-index:4;background:var(--panel);border:1px solid #3a4150;border-radius:4px;font-size:12px;max-height:calc(100% - 16px);overflow:auto}
+#info table{border-collapse:collapse}
+#info td{padding:3px 8px;border:1px solid #3a4150;white-space:nowrap}
+#info td.k{color:#b0b6c3}
+/* scanner */
+#scan{position:absolute;left:8px;bottom:30px;z-index:4;background:var(--panel);border:1px solid #3a4150;border-radius:4px;font-size:12px;max-width:calc(100% - 90px);overflow:auto}
+#scan table{border-collapse:collapse}
+#scan th{background:rgba(80,86,100,.6);color:#c9ced8;font-weight:500;padding:4px 8px;border:1px solid #3a4150;white-space:nowrap}
+#scan td{padding:3px 8px;border:1px solid #3a4150;white-space:nowrap}
+.up{color:var(--up)}.dn{color:var(--dn)}.nt{color:var(--nt)}.or{color:var(--or)}.w{color:#fff}.mu{color:var(--mu)}
+.hide{display:none!important}
+#err{position:absolute;bottom:8px;right:80px;z-index:6;background:#c62828;color:#fff;padding:4px 10px;border-radius:4px;display:none}
+@media (max-width:900px){
+  #cbox{height:62vh}
+  #banner,#info,#scan{position:static!important;transform:none;max-width:none!important;min-width:0;width:auto;margin:6px;max-height:none}
+  #banner{order:0} #info{order:3} #scan{order:4}
+  .b-msg{font-size:17px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="grp" id="syms"></div>
+  <span class="sym"><span id="syml">NIFTY</span> · <span id="tfl">5</span> · IDX</span>
+  <span class="ohlc" id="ohlc"></span>
+  <span id="chg"></span>
+  <div class="grp" id="tfs">
+    <button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
+  </div>
+  <div class="grp">
+    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bLay">Layers ▾</button>
+  </div>
+  <div class="grp"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
+  <span class="sp"></span><span class="mu" id="upd"></span><a href="/logout">Logout</a>
+</header>
+<div id="layers"></div>
+<div id="wrap">
+  <div id="banner" class="st0"><div class="b-msg" id="bm">Loading…</div><div class="b-why" id="bw"></div><div class="b-mkt" id="bk"></div><div class="b-four" id="bf"></div></div>
+  <div id="cbox"><div id="chart"></div><div id="ov"></div><div id="err"></div></div>
+  <div id="rsi"></div>
+  <div id="info"></div>
+  <div id="scan"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const store = {get(k, d){try{const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v)}catch(e){return d}},
+               set(k, v){try{localStorage.setItem(k, JSON.stringify(v))}catch(e){}}};
+const f = (x, d = 2) => x == null ? '-' : Number(x).toLocaleString('en-IN', {minimumFractionDigits: d, maximumFractionDigits: d});
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let tf = store.get('tf', 5), sym = store.get('sym', 'NIFTY'), symList = [];
+const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', pd:'Prev day close/high/low', st:'Supertrend', zones:'S/R + BUY zones',
+                psy:'Psychology levels', tl:'Trendlines', trades:'Trades (entry/SL/target)', rsi:'RSI pane'};
+const lay = Object.assign({vwap:1, ema:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
+const ui = Object.assign({ban:1, info:1, scan:1}, store.get('ui', {}));
+
+const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
+  grid:{vertLines:{color:'#1a1f2a'}, horzLines:{color:'#1a1f2a'}}, autoSize:true,
+  rightPriceScale:{borderColor:'#2a2f3a'}, timeScale:{borderColor:'#2a2f3a', timeVisible:true, secondsVisible:false, rightOffset:14},
+  crosshair:{mode:0}};
+const ch = LightweightCharts.createChart($('chart'), base);
+const rc = LightweightCharts.createChart($('rsi'), Object.assign({}, base, {timeScale:Object.assign({}, base.timeScale, {visible:true})}));
+const cs = ch.addCandlestickSeries({upColor:'#26a69a', downColor:'#ef5350', borderVisible:false, wickUpColor:'#26a69a', wickDownColor:'#ef5350'});
+const L = o => ch.addLineSeries(Object.assign({priceLineVisible:false, lastValueVisible:false, crosshairMarkerVisible:false}, o));
+const sV = L({color:'#ff9800', lineWidth:2, title:'VWAP', lastValueVisible:true});
+const s9 = L({color:'rgba(0,229,255,.75)', lineWidth:1});
+const s21 = L({color:'rgba(186,104,200,.8)', lineWidth:1});
+const sPdc = L({color:'#9e9e9e', lineWidth:2, lineType:1, title:'PDC'});
+const sPdh = L({color:'rgba(239,83,80,.6)', lineWidth:1, lineType:1});
+const sPdl = L({color:'rgba(102,187,106,.6)', lineWidth:1, lineType:1});
+const sSt = L({color:'#29b6f6', lineWidth:1, lineStyle:3});
+const sR = rc.addLineSeries({color:'#b388ff', lineWidth:1, priceLineVisible:false, title:'RSI 14'});
+[70, 55, 45, 30].forEach(v => sR.createPriceLine({price:v, color: v == 70 ? '#ef5350' : v == 30 ? '#26a69a' : '#555', lineStyle:2, lineWidth:1, axisLabelVisible:false}));
+
+// keep price + RSI panes scrolled together
+let syncing = false;
+ch.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r || syncing) return; syncing = true; rc.timeScale().setVisibleLogicalRange(r); syncing = false; });
+rc.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r || syncing) return; syncing = true; ch.timeScale().setVisibleLogicalRange(r); syncing = false; });
+
+let fullKey = null, nBars = 0, lastBar = null, last = null, priceLines = [], tlSeries = [], segSeries = [], tlSig = '', segSig = '', zones = [], loading = false;
+
+function applyLayers(){
+  sV.applyOptions({visible:!!lay.vwap}); s9.applyOptions({visible:!!lay.ema}); s21.applyOptions({visible:!!lay.ema});
+  [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
+  $('rsi').classList.toggle('hide', !lay.rsi);
+  $('banner').classList.toggle('hide', !ui.ban); $('info').classList.toggle('hide', !ui.info); $('scan').classList.toggle('hide', !ui.scan);
+  $('bBan').classList.toggle('on', !!ui.ban); $('bInfo').classList.toggle('on', !!ui.info); $('bScan').classList.toggle('on', !!ui.scan);
+  document.querySelectorAll('#tfs .btn').forEach(b => b.classList.toggle('on', +b.dataset.tf === tf));
+  $('tfl').textContent = tf == 60 ? '1H' : tf; $('syml').textContent = sym;
+  document.querySelectorAll('#syms .btn').forEach(b => b.classList.toggle('on', b.dataset.s === sym));
+  document.title = sym + ' · OptBuy v14 bot';
+  if (last) drawOverlays(last, true);
+  placeBanner();
+}
+$('layers').innerHTML = Object.entries(LAYERS).map(([k, v]) => `<label><input type="checkbox" data-k="${k}" ${lay[k] ? 'checked' : ''}> ${v}</label>`).join('');
+$('layers').addEventListener('change', e => { lay[e.target.dataset.k] = e.target.checked ? 1 : 0; store.set('layers', lay); applyLayers(); });
+$('bLay').onclick = () => { const l = $('layers'); l.style.display = l.style.display == 'block' ? 'none' : 'block'; };
+$('bBan').onclick = () => { ui.ban ^= 1; store.set('ui', ui); applyLayers(); };
+$('bInfo').onclick = () => { ui.info ^= 1; store.set('ui', ui); applyLayers(); };
+$('bScan').onclick = () => { ui.scan ^= 1; store.set('ui', ui); applyLayers(); };
+$('bFit').onclick = () => showLatest();
+$('bAll').onclick = () => ch.timeScale().fitContent();
+document.querySelectorAll('#tfs .btn').forEach(b => b.onclick = () => { tf = +b.dataset.tf; store.set('tf', tf); fullKey = null; last = null; applyLayers(); tick(true); });
+
+function showLatest(){ const show = window.innerWidth < 900 ? 70 : 140; ch.timeScale().setVisibleLogicalRange({from: nBars - show, to: nBars + 12}); }
+
+async function getJSON(url){
+  const r = await fetch(url, {cache:'no-store'});
+  if (r.status == 401) { location = '/login'; throw new Error('login'); }
+  return r.json();
+}
+
+async function loadFull(){
+  const d = await getJSON(`/api/full?sym=${sym}&tf=${tf}`);
+  if (!d.ready) return false;
+  const first = fullKey === null;
+  cs.setData(d.candles); sV.setData(d.vwap); s9.setData(d.ema9); s21.setData(d.ema21);
+  sPdc.setData(d.pdc); sPdh.setData(d.pdh); sPdl.setData(d.pdl); sSt.setData(d.st); sR.setData(d.rsi);
+  nBars = d.candles.length; lastBar = d.candles[nBars - 1]; fullKey = d.key;
+  if (first) showLatest();
+  return true;
+}
+
+function priceLine(p, color, title, style, width){ if (p == null) return; priceLines.push(cs.createPriceLine({price:p, color, title, lineStyle:style, lineWidth:width, axisLabelVisible:true})); }
+
+function drawOverlays(s, force){
+  // horizontal levels
+  priceLines.forEach(p => cs.removePriceLine(p)); priceLines = [];
+  const lv = s.levels;
+  if (lay.psy) lv.psy.forEach(p => priceLine(p, '#ffd54f', lv.psy_major.includes(p) ? 'Psy ★' : 'Psy', 3, lv.psy_major.includes(p) ? 2 : 1));
+  if (lay.trades && s.trade) { priceLine(s.trade.sl, '#ff1744', 'SL', 2, 2); priceLine(s.trade.tgt, '#76ff03', 'TARGET', 2, 2); priceLine(s.trade.entry, '#2196f3', 'ENTRY', 0, 2); }
+  // trendlines
+  const tsig = JSON.stringify([lay.tl, s.trendlines]);
+  if (force || tsig !== tlSig) {
+    tlSeries.forEach(x => ch.removeSeries(x)); tlSeries = []; tlSig = tsig;
+    if (lay.tl) s.trendlines.forEach(t => {
+      const x = L({color: t.broken ? '#ff9800' : (t.kind == 'sup' ? '#00e676' : '#ff1744'), lineWidth:2, lineStyle: t.broken ? 2 : 0, title: t.title, lastValueVisible:true});
+      x.setData(t.points); tlSeries.push(x);
+    });
+  }
+  // trades: entry / SL / target segments
+  const ssig = JSON.stringify([lay.trades, s.segments]);
+  if (force || ssig !== segSig) {
+    segSeries.forEach(x => ch.removeSeries(x)); segSeries = []; segSig = ssig;
+    if (lay.trades) s.segments.forEach(g => { const x = L({color:g.color, lineWidth:2, lineStyle:g.style}); x.setData(g.points); segSeries.push(x); });
+  }
+  cs.setMarkers(lay.trades ? s.markers : s.markers.filter(m => m.text == 'TL break'));
+  zones = lay.zones ? s.zones : [];
+}
+
+function drawZones(){
+  const ov = $('ov'); let h = '';
+  if (zones.length && nBars) {
+    const ts = ch.timeScale(), w = $('chart').clientWidth - ch.priceScale('right').width();
+    const lastIdx = nBars - 1;
+    zones.forEach(z => {
+      const sr = z.kind == 'res' || z.kind == 'sup';
+      let x1 = ts.logicalToCoordinate(lastIdx - (sr ? 30 : 5)), x2 = ts.logicalToCoordinate(lastIdx + (sr ? 10 : 20));
+      const y1 = cs.priceToCoordinate(z.hi), y2 = cs.priceToCoordinate(z.lo);
+      if (x1 == null || x2 == null || y1 == null || y2 == null) return;
+      x1 = Math.max(0, x1); x2 = Math.min(w, x2); if (x2 <= x1) return;
+      const top = Math.min(y1, y2), hh = Math.max(14, Math.abs(y2 - y1));
+      h += `<div class="zone z-${z.kind}" style="left:${x1}px;top:${top}px;width:${x2 - x1}px;height:${hh}px">${esc(z.text)}</div>`;
+    });
+  }
+  if (ov.innerHTML !== h) ov.innerHTML = h;
+}
+setInterval(drawZones, 150);
+
+function renderPanels(s){
+  const b = s.banner, icons = ['⛔ ', '⏳ ', '✅ ', '📌 '];
+  $('banner').className = b.state == 2 ? (b.signal == 'PE' ? 'st2pe' : 'st2ce') : 'st' + b.state;
+  if (!ui.ban) $('banner').classList.add('hide');
+  $('bm').textContent = icons[b.state] + b.msg; $('bw').textContent = b.why;
+  $('bk').textContent = b.market; $('bk').className = 'b-mkt r' + b.regime;
+  $('bf').textContent = b.four; $('bf').className = 'b-four f' + b.sug4;
+  const T = s.table, rows = Math.max(T.left.length, T.right.length), cell = x => `<td class="k">${esc(x[0])}</td><td class="${x[2]}">${esc(x[1])}</td>`;
+  let h = '<table>';
+  if (window.innerWidth < 900) T.left.concat(T.right).forEach(x => h += `<tr>${cell(x)}</tr>`);   // phone: 2 columns
+  else for (let i = 0; i < rows; i++) h += `<tr>${cell(T.left[i] || ['', '', 'w'])}${cell(T.right[i] || ['', '', 'w'])}</tr>`;
+  $('info').innerHTML = h + '</table>';
+  const bc = v => v > 0 ? 'up' : v < 0 ? 'dn' : 'nt';
+  let sc = '<table><tr><th>Symbol</th><th>Price</th><th>Chg%</th><th>Score</th><th>Bias</th><th>Last signal</th></tr>';
+  s.scanner.forEach(r => {
+    const sig = String(r[5]);
+    sc += `<tr><td class="w">${esc(r[0])}</td><td class="w">${esc(r[1])}</td><td class="${r[2] >= 0 ? 'up' : 'dn'}">${r[2] == null ? '-' : f(r[2]) + '%'}</td>` +
+          `<td class="${bc(r[4])}">${esc(r[3])}</td><td class="${bc(r[4])}">${r[4] > 0 ? 'CE side' : r[4] < 0 ? 'PE side' : 'Wait'}</td>` +
+          `<td class="${sig.startsWith('CE') ? 'up' : sig.startsWith('PE') ? 'dn' : sig.startsWith('Before') ? 'or' : 'mu'}">${esc(sig)}</td></tr>`;
+  });
+  $('scan').innerHTML = sc + '</table>';
+  $('chg').innerHTML = `<b class="${s.chg >= 0 ? 'up' : 'dn'}">${f(s.spot)}  ${s.chg >= 0 ? '+' : ''}${f(s.chg)}%</b>`;
+  $('upd').textContent = 'updated ' + s.updated;
+  placeBanner();
+}
+
+// keep the banner in the free space left of the table (never on top of it)
+function placeBanner(){
+  const bn = $('banner'), info = $('info');
+  if (window.innerWidth < 900) { bn.style.left = ''; bn.style.maxWidth = ''; return; }
+  const free = (ui.info && info.offsetWidth) ? info.offsetLeft : $('cbox').clientWidth - 70;
+  bn.style.maxWidth = Math.max(300, free - 16) + 'px';
+  bn.style.left = Math.max(8, (free - bn.offsetWidth) / 2) + 'px';
+}
+window.addEventListener('resize', () => { placeBanner(); if (last) renderPanels(last); });
+
+function setOHLC(c){
+  if (!c) return;
+  const col = c.close >= c.open ? 'up' : 'dn';
+  $('ohlc').innerHTML = `O <b class="${col}">${f(c.open)}</b> H <b class="${col}">${f(c.high)}</b> L <b class="${col}">${f(c.low)}</b> C <b class="${col}">${f(c.close)}</b>`;
+}
+ch.subscribeCrosshairMove(p => { const d = p && p.seriesData && p.seriesData.get(cs); setOHLC(d || lastBar); });
+
+async function tick(force){
+  if (loading) return; loading = true;
+  try {
+    const s = await getJSON(`/api/state?sym=${sym}&tf=${tf}`);
+    if (s.symbols && s.symbols.join() !== symList.join()) {
+      symList = s.symbols;
+      if (!symList.includes(sym)) { sym = symList[0]; fullKey = null; }
+      $('syms').innerHTML = symList.map(x => `<button class="btn" data-s="${esc(x)}">${esc(x)}</button>`).join('');
+      document.querySelectorAll('#syms .btn').forEach(b => b.onclick = () => { sym = b.dataset.s; store.set('sym', sym); fullKey = null; last = null; applyLayers(); tick(true); });
+      applyLayers();
+    }
+    if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
+    if (force || s.key !== fullKey) { if (!(await loadFull())) return; }
+    if (s.live && lastBar && s.live.time >= lastBar.time) {
+      cs.update(s.live);
+      if (s.live.time > lastBar.time) nBars += 1;
+      lastBar = s.live;
+    }
+    setOHLC(lastBar);
+    drawOverlays(s, force); renderPanels(s); last = s;
+    $('err').style.display = 'none';
+  } catch (e) {
+    if (e.message != 'login') { $('err').textContent = 'Connection lost - retrying…'; $('err').style.display = 'block'; }
+  } finally { loading = false; }
+}
+applyLayers(); tick(true); setInterval(tick, 3000);
+</script>
+</body>
+</html>

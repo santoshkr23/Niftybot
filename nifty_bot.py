@@ -1,41 +1,21 @@
 #!/usr/bin/env python3
 """
-NIFTY Option Buying Bot v2  -  server version of "CE/PE Option Buying Helper v14"
+Niftybot - server version of "CE/PE Option Buying Helper v14" (NIFTY, BANKNIFTY, FINNIFTY, SENSEX).
 
-Runs on your VPS. Every second it reads NIFTY from NSE, builds 5-minute candles and:
-  * BUY CE / BUY PE alerts (with chart picture) on candle close
-  * EXIT alerts: stoploss, target, 15:15 square-off
-  * TRENDLINE BROKEN alerts (with chart picture)
-  * STATUS update every 3 minutes (with chart picture): PCR, market trend,
-    support / resistance, psychological levels, VWAP, EMA, RSI
-  * Web dashboard with login: http://YOUR_VPS_IP:8080
+Reads live prices every second, builds 5-minute candles and sends Telegram alerts with a chart picture:
+BUY CE / BUY PE, EXIT, trendline broken, a 3-minute status update and an expiry-day momentum alert.
+Web dashboard (login): http://YOUR_SERVER_IP:8080, with 5m / 15m / 1H and an index switch.
 
-Indicators (5-min chart, last 200 candles for levels):
-  1. VWAP  (NIFTY futures VWAP, shifted onto spot; TWAP for history)
-  2. EMA 9 / 21
-  3. RSI 14
-  4. Support / resistance: swing highs/lows of the last 200 candles,
-     previous day high/low/close, psychological round numbers
-  5. Auto trendlines (rising support from swing lows, falling resistance from swing highs)
-  + PCR from the NSE option chain
-
-Entry rules (BUY CE; BUY PE is the mirror):
-  - 10:00-15:00 IST, no open trade, fewer than 2 losing trades today
-  - VWAP and EMA 9/21 bullish, and at least 4 of 5 checks bullish
-    (VWAP, EMA, RSI > 55, trendline, PCR > 1.20)
-  - Trigger on the candle: bounce from support / VWAP / support trendline,
-    retest of a broken resistance trendline, or close above resistance
-  - Candle is green and closes above the previous candle's high
-  - Room to the next resistance is at least the stoploss distance
-  SL = below recent low / level (min 1 x ATR), target = 2 x risk
-
-Signals are on the underlying, NOT a guarantee. Not financial advice. Use a stoploss.
+Signal rules follow the Pine script: BIAS score >= 6/10, 4-check >= 3/4, market-type filter,
+trigger (retest / VWAP / support / trendline), confirmation candle, room to target and a risk limit.
+See README.md. Mechanical signals on the underlying, NOT financial advice.
 
   python3 nifty_bot.py            run live (waits for market hours)
-  python3 nifty_bot.py --test     send a test Telegram message + chart
-  python3 nifty_bot.py --demo     fake data: builds chart.png, runs dashboard
+  python3 nifty_bot.py --test     send a test Telegram message + chart (fake data)
+  python3 nifty_bot.py --demo     fake data for all indices; dashboard if DASH_PASS is set
 """
 import csv
+import gzip
 import datetime as dt
 import hmac
 import io
@@ -71,16 +51,46 @@ CFG = {
     "RETEST_BARS": 20,
     "RSI_UP": 55, "RSI_DN": 45,
     "PCR_BULL": 1.20, "PCR_BEAR": 1.00,
-    "MIN_CHECKS": 4,         # of 5
+    "BIAS_THR": 6,           # bias needs +6 (CE) / -6 (PE) out of 10, like the Pine script
+    "ST_FACTOR": 3.0, "ST_LEN": 10,
+    "ADX_MIN": 18, "TREND_ADX": 22, "CHOP_HI": 61.8,
+    "ZONE_PCT": 0.05,        # zone width % of price
+    "COOL_BARS": 10,         # no same-side signal for N candles after a loss
+    "EXIT_ON_FLIP": True,
+    "LOTS": int(E("LOTS", "1")),
+    "DELTA": 0.5, "MAX_RISK": float(E("MAX_RISK", "3000")),
     "SL_ATR_MIN": 1.0, "SL_BUF_ATR": 0.3, "RR": 2.0,
+    "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
+                      "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
+    "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX").split(",") if x.strip()],
+    "STATUS_SYMBOLS": [x.strip().upper() for x in E("STATUS_SYMBOLS", "NIFTY").split(",") if x.strip()],
+    # expiry-day momentum ("bumper") alert
+    "EXPIRY_ALERTS": E("EXPIRY_ALERTS", "1") == "1",
+    "EXPIRY_FROM": dt.time(12, 30), "EXPIRY_TO": dt.time(15, 0),
+    "EXPIRY_ADX": 20, "EXPIRY_MAX_ALERTS": 2,
+    "SCAN_SECONDS": 60,
     "PSY_STEP": 100, "PSY_MAJOR": 500,
-    "ENTRY_FROM": dt.time(10, 0), "ENTRY_TO": dt.time(15, 0),
+    "ENTRY_FROM": dt.time(10, 0), "ENTRY_TO": dt.time(15, 0), "LATE_FROM": dt.time(15, 0),
     "SQUARE_OFF": dt.time(15, 15),
     "MAX_LOSSES_DAY": 2,
     "STRIKE_STEP": 50,
 }
+
+# Index settings. Lot sizes change from time to time - verify on NSE/BSE.
+# psy = psychological step (Pine auto: >50000 -> 500, >20000 -> 100), cheap = max premium for the expiry alert.
+INSTRUMENTS = {
+    "NIFTY": {"nse_index": "NIFTY 50", "oc": "NIFTY", "yahoo": "^NSEI", "step": 50, "lot": 65,
+              "psy": 100, "psy_major": 500, "cheap": 30},
+    "BANKNIFTY": {"nse_index": "NIFTY BANK", "oc": "BANKNIFTY", "yahoo": "^NSEBANK", "step": 100, "lot": 30,
+                  "psy": 500, "psy_major": 1000, "cheap": 80},
+    "FINNIFTY": {"nse_index": "NIFTY FINANCIAL SERVICES", "oc": "FINNIFTY", "yahoo": "NIFTY_FIN_SERVICE.NS",
+                 "step": 50, "lot": 60, "psy": 100, "psy_major": 500, "cheap": 30},
+    "SENSEX": {"nse_index": None, "oc": None, "yahoo": "^BSESN", "step": 100, "lot": 20,
+               "psy": 500, "psy_major": 1000, "cheap": 80, "expiry_weekday": 3},   # BSE weekly expiry: Thursday
+}
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 OPEN_T, CLOSE_T = dt.time(9, 15), dt.time(15, 30)
+OR_END = dt.time(9, 30)      # opening range 09:15-09:30
 log = logging.getLogger("nifty")
 
 
@@ -107,7 +117,7 @@ class NSE:
         self.s = requests.Session()
         self.s.headers.update(self.HEADERS)
         self.last_warm = 0
-        self.expiry, self.expiry_day = None, None
+        self.exp = {}            # symbol -> (day, expiry string)
         self.warm()
 
     def warm(self):
@@ -134,15 +144,14 @@ class NSE:
         log.warning("NSE request failed: %s", path)
         return None
 
-    def spot(self):
-        for row in (self.get("/api/allIndices") or {}).get("data", []):
-            if row.get("index") == "NIFTY 50":
-                return float(row["last"])
-        return None
+    def spots(self):
+        """Last price of every NSE index in one request."""
+        return {r.get("index"): float(r["last"]) for r in (self.get("/api/allIndices") or {}).get("data", [])
+                if r.get("last") not in (None, "", "-")}
 
-    def futures(self):
+    def futures(self, sym):
         best = None
-        for st in (self.get("/api/quote-derivative", {"symbol": "NIFTY"}) or {}).get("stocks", []):
+        for st in (self.get("/api/quote-derivative", {"symbol": sym}) or {}).get("stocks", []):
             md = st.get("metadata", {})
             if md.get("instrumentType") != "Index Futures":
                 continue
@@ -157,27 +166,28 @@ class NSE:
         md = best[1]["metadata"]
         ti = best[1].get("marketDeptOrderBook", {}).get("tradeInfo", {})
         return {"price": float(md.get("lastPrice") or 0),
-                "vwap": float(ti["vwap"]) if ti.get("vwap") else None,
-                "volume": float(ti.get("tradedVolume") or md.get("numberOfContractsTraded") or 0)}
+                "vwap": float(ti["vwap"]) if ti.get("vwap") else None}
 
-    def option_chain(self):
+    def option_chain(self, sym):
         today = now_ist().date()
-        rows, spot = None, None
-        if self.expiry_day != today:
-            info = self.get("/api/option-chain-contract-info", {"symbol": "NIFTY"})
+        rows, spot, expiry = None, None, None
+        if self.exp.get(sym, (None,))[0] != today:
+            info = self.get("/api/option-chain-contract-info", {"symbol": sym})
             exps = (info or {}).get("expiryDates") or []
-            self.expiry = exps[0] if exps else None
-            self.expiry_day = today if self.expiry else None
-        if self.expiry:
-            d = self.get("/api/option-chain-v3", {"type": "Indices", "symbol": "NIFTY", "expiry": self.expiry})
+            if exps:
+                self.exp[sym] = (today, exps[0])
+        expiry = self.exp.get(sym, (None, None))[1]
+        if expiry:
+            d = self.get("/api/option-chain-v3", {"type": "Indices", "symbol": sym, "expiry": expiry})
             rec = (d or {}).get("records", {})
             rows, spot = rec.get("data"), rec.get("underlyingValue")
         if not rows:
-            rec = (self.get("/api/option-chain-indices", {"symbol": "NIFTY"}) or {}).get("records", {})
+            rec = (self.get("/api/option-chain-indices", {"symbol": sym}) or {}).get("records", {})
             exps = rec.get("expiryDates") or []
             if exps:
-                self.expiry = exps[0]
-                rows = [r for r in rec.get("data", []) if r.get("expiryDate") == self.expiry]
+                expiry = exps[0]
+                self.exp[sym] = (today, expiry)
+                rows = [r for r in rec.get("data", []) if r.get("expiryDate") == expiry]
                 spot = rec.get("underlyingValue")
         if not rows:
             return None
@@ -189,15 +199,28 @@ class NSE:
                 "pe_oi": float(pe.get("openInterest") or 0), "pe_ltp": float(pe.get("lastPrice") or 0)}
         tce = sum(v["ce_oi"] for v in chain.values())
         tpe = sum(v["pe_oi"] for v in chain.values())
-        return {"expiry": self.expiry, "spot": spot, "chain": chain, "pcr": tpe / tce if tce else None}
+        return {"expiry": expiry, "spot": spot, "chain": chain, "pcr": tpe / tce if tce else None}
 
 
-def load_history():
-    """Last ~5 days of 5-min NIFTY candles (Yahoo) merged with our own saved candles."""
+def yahoo_last(ticker):
+    """Latest price from Yahoo (used for SENSEX, which NSE does not publish)."""
+    try:
+        import yfinance as yf
+        df = yf.download(ticker, period="1d", interval="1m", progress=False, auto_adjust=False)
+        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna()
+        return float(df["Close"].iloc[-1]) if len(df) else None
+    except Exception:  # noqa
+        return None
+
+
+def load_history(name, ticker):
+    """Last 60 days of 5-min candles (Yahoo) merged with our own saved candles."""
     out = {}
     try:
         import yfinance as yf
-        df = yf.download("^NSEI", period="5d", interval="5m", progress=False, auto_adjust=False)
+        df = yf.download(ticker, period="60d", interval="5m", progress=False, auto_adjust=False)
         if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
             df.columns = df.columns.get_level_values(0)
         for ts, r in df.iterrows():
@@ -206,21 +229,40 @@ def load_history():
                 continue  # unfinished candle
             out[t] = {"t": t, "o": float(r["Open"]), "h": float(r["High"]),
                       "l": float(r["Low"]), "c": float(r["Close"]), "vw": None}
-        log.info("Loaded %d candles from Yahoo", len(out))
+        log.info("%s: loaded %d candles from Yahoo", name, len(out))
     except Exception as e:  # noqa
         log.warning("Yahoo history failed: %s", e)
-    path = os.path.join(CFG["DATA_DIR"], "candles.csv")
+    path = os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}.csv")
     if os.path.exists(path):
         with open(path) as f:
             for r in csv.DictReader(f):
                 t = dt.datetime.fromisoformat(r["t"])
                 out[t] = {"t": t, "o": float(r["o"]), "h": float(r["h"]), "l": float(r["l"]),
                           "c": float(r["c"]), "vw": float(r["vw"]) if r["vw"] else None}
-    return [out[k] for k in sorted(out)][-600:]
+    return [out[k] for k in sorted(out)]
 
 
-def save_candle(c):
-    path = os.path.join(CFG["DATA_DIR"], "candles.csv")
+def load_hourly(ticker):
+    """6 months of 1-hour candles (Yahoo) for the long chart."""
+    try:
+        import yfinance as yf
+        df = yf.download(ticker, period="6mo", interval="1h", progress=False, auto_adjust=False)
+        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+            df.columns = df.columns.get_level_values(0)
+        out = []
+        for ts, r in df.dropna().iterrows():
+            t = ts.tz_convert("Asia/Kolkata").tz_localize(None).to_pydatetime()
+            out.append({"t": t, "o": float(r["Open"]), "h": float(r["High"]), "l": float(r["Low"]),
+                        "c": float(r["Close"]), "vw": None})
+        log.info("Loaded %d hourly candles", len(out))
+        return out
+    except Exception as e:  # noqa
+        log.warning("Yahoo hourly failed: %s", e)
+        return []
+
+
+def save_candle(name, c):
+    path = os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}.csv")
     new = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
@@ -381,154 +423,369 @@ def nearest(levels, price, gap):
     return (max(below) if below else None), (min(above) if above else None)
 
 
-# ============================================================ analysis
-def analyze(cs, pcr=None):
-    """Everything the bot knows about the last CLOSED candle."""
-    n = len(cs)
-    if n < 30:
-        return None
-    i = n - 1
-    cl = [c["c"] for c in cs]
-    e9, e21, rsi = ema_s(cl, 9), ema_s(cl, 21), rsi_s(cl)
-    atr, adx, pdi, mdi = atr_adx_s(cs)
-    vw = vwap_s(cs)
-    start = max(0, n - CFG["HIST_CANDLES"])
-    c, p = cs[i], cs[i - 1]
-    A = atr[i] or (c["h"] - c["l"]) or 1
-    price = c["c"]
 
-    # previous day
-    today = c["t"].date()
-    prev = [x for x in cs if x["t"].date() < today]
-    pday = prev[-1]["t"].date() if prev else None
-    pc = [x for x in prev if x["t"].date() == pday]
-    pdh = max(x["h"] for x in pc) if pc else None
-    pdl = min(x["l"] for x in pc) if pc else None
-    pdc = pc[-1]["c"] if pc else None
+# ============================================================ more indicators (Pine v14)
+def supertrend_s(cs, atr, f):
+    """+1 = up (bullish), -1 = down."""
+    out, fu, fl, d = [None] * len(cs), None, None, 1
+    for i, c in enumerate(cs):
+        a = atr[i]
+        if a is None:
+            continue
+        hl2 = (c["h"] + c["l"]) / 2
+        ub, lb = hl2 + f * a, hl2 - f * a
+        pc = cs[i - 1]["c"] if i else c["c"]
+        nfu = ub if fu is None or ub < fu or pc > fu else fu
+        nfl = lb if fl is None or lb > fl or pc < fl else fl
+        if d == 1 and c["c"] < nfl:
+            d = -1
+        elif d == -1 and c["c"] > nfu:
+            d = 1
+        fu, fl = nfu, nfl
+        out[i] = d
+    return out
+
+
+def macd_hist_s(cl):
+    e12, e26 = ema_s(cl, 12), ema_s(cl, 26)
+    m = [a - b if a is not None and b is not None else None for a, b in zip(e12, e26)]
+    idx = [k for k, x in enumerate(m) if x is not None]
+    sig = ema_s([m[k] for k in idx], 9)
+    h = [None] * len(cl)
+    for j, k in enumerate(idx):
+        if sig[j] is not None:
+            h[k] = m[k] - sig[j]
+    return h
+
+
+def chop_s(cs, n=14):
+    out = [None] * len(cs)
+    for i in range(n, len(cs)):
+        tr = hh = ll = 0
+        hh, ll = cs[i]["h"], cs[i]["l"]
+        for k in range(i - n + 1, i + 1):
+            pc = cs[k - 1]["c"]
+            tr += max(cs[k]["h"], pc) - min(cs[k]["l"], pc)
+            hh, ll = max(hh, cs[k]["h"]), min(ll, cs[k]["l"])
+        rng = hh - ll
+        out[i] = max(0, min(100, 100 * math.log10(tr / rng) / math.log10(n))) if rng > 0 and tr > 0 else 50
+    return out
+
+
+def compute(cs):
+    """All per-candle series used by signals, dashboard and scanner."""
+    n = len(cs)
+    cl = [c["c"] for c in cs]
+    atr, adx, pdi, mdi = atr_adx_s(cs, 14)
+    S = {"cl": cl, "e9": ema_s(cl, 9), "e21": ema_s(cl, 21), "rsi": rsi_s(cl), "atr": atr, "adx": adx,
+         "pdi": pdi, "mdi": mdi, "vw": vwap_s(cs), "macd": macd_hist_s(cl), "chop": chop_s(cs)}
+    S["st"] = supertrend_s(cs, atr_adx_s(cs, CFG["ST_LEN"])[0], CFG["ST_FACTOR"])
+    days = {}
+    for c in cs:
+        d = days.setdefault(c["t"].date(), {"h": c["h"], "l": c["l"], "c": c["c"], "orh": None, "orl": None})
+        d["h"], d["l"], d["c"] = max(d["h"], c["h"]), min(d["l"], c["l"]), c["c"]
+        if c["t"].time() < OR_END:
+            d["orh"] = c["h"] if d["orh"] is None else max(d["orh"], c["h"])
+            d["orl"] = c["l"] if d["orl"] is None else min(d["orl"], c["l"])
+    dl = sorted(days)
+    prev = {dl[k]: days[dl[k - 1]] for k in range(1, len(dl))}
+    S["pdc"] = [prev.get(c["t"].date(), {}).get("c") for c in cs]
+    S["pdh"] = [prev.get(c["t"].date(), {}).get("h") for c in cs]
+    S["pdl"] = [prev.get(c["t"].date(), {}).get("l") for c in cs]
+    S["inor"] = [c["t"].time() < OR_END for c in cs]
+    S["orh"] = [days[c["t"].date()]["orh"] for c in cs]
+    S["orl"] = [days[c["t"].date()]["orl"] for c in cs]
+    # higher timeframe (15-min) trend: previous finished 15-min close vs its EMA 21
+    keys, c15, idx = [], [], []
+    for c in cs:
+        k = (c["t"].date(), int((c["t"] - dt.datetime.combine(c["t"].date(), OPEN_T)).total_seconds() // 900))
+        if not keys or keys[-1] != k:
+            keys.append(k)
+            c15.append(c["c"])
+        else:
+            c15[-1] = c["c"]
+        idx.append(len(keys) - 1)
+    e15 = ema_s(c15, 21)
+    S["htf"] = [0 if k < 1 or e15[k - 1] is None else (1 if c15[k - 1] > e15[k - 1] else -1) for k in idx]
+    above = [cl[k] > S["vw"][k] for k in range(n)]
+    S["vcross"] = [sum(1 for j in range(max(1, k - 11), k + 1) if above[j] != above[j - 1]) for k in range(n)]
+    return S
+
+
+def sgn(cond_up, cond_dn):
+    return 1 if cond_up else -1 if cond_dn else 0
+
+
+# ============================================================ analysis (port of the Pine script)
+def analyze(cs, pcr=None, inst=None):
+    inst = inst or INSTRUMENTS["NIFTY"]
+    n = len(cs)
+    if n < 40:
+        return None
+    S = compute(cs)
+    i = n - 1
+    c, p = cs[i], cs[i - 1]
+    price = c["c"]
+    A = S["atr"][i] or (c["h"] - c["l"]) or 1
+    vw, e9, e21, rsi = S["vw"], S["e9"], S["e21"], S["rsi"]
+    pdc, pdh, pdl = S["pdc"][i], S["pdh"][i], S["pdl"][i]
+    adx, pdi, mdi = S["adx"][i] or 0, S["pdi"][i] or 0, S["mdi"][i] or 0
+    buf = price * CFG["ZONE_PCT"] / 100
+    start = max(0, n - CFG["HIST_CANDLES"])
+    t = c["t"].time()
+    inor = t < OR_END
+    orh, orl = S["orh"][i], S["orl"][i]
 
     # psychological levels
-    st, mj = CFG["PSY_STEP"], CFG["PSY_MAJOR"]
-    psy_below = math.floor(price / st) * st
-    psy = [psy_below + k * st for k in range(-2, 4)]
+    stp, mj = inst["psy"], inst["psy_major"]
+    psy_below = math.floor(price / stp) * stp
+    psy_above = psy_below + stp
+    psy = [psy_below + k * stp for k in range(-2, 4)]
     psy_major = [x for x in psy if x % mj == 0]
 
-    # swing support / resistance from last 200 candles
+    # swing S/R of last 200 candles + PDH/PDL/PDC + psychology + opening range
     L = CFG["PIVOT_LEN"]
     swings = []
     for j in range(start + L, n - L):
         if is_pivot(cs, j, L, "h"):
-            swings.append(("H", j, cs[j]["h"]))
+            swings.append(cs[j]["h"])
         if is_pivot(cs, j, L, "l"):
-            swings.append(("L", j, cs[j]["l"]))
-    levels = [s[2] for s in swings] + [pdh, pdl, pdc] + psy
-    gap = price * 0.0001
-    sup, res = nearest(levels, price, gap)
-    psup, pres = nearest(levels, p["c"], gap)
+            swings.append(cs[j]["l"])
+    levels = swings + [pdh, pdl, pdc, psy_below, psy_above]
+    if orh is not None and not inor:
+        levels += [orh, orl]
+    sup, res = nearest(levels, price, buf * 0.2)
+    sup1, res1 = nearest(levels, p["c"], buf * 0.2)          # levels as of previous candle
 
     # trendlines
-    stl, rtl, tl_ev = trendlines(cs, start, atr)
+    stl, rtl, tl_ev = trendlines(cs, start, S["atr"])
     sv, rv = tl_value(stl, i), tl_value(rtl, i)
     tlbuf = A * CFG["TL_BUF_ATR"]
     tl_up = (sv is not None and not stl["broken"] and price > sv) or (rv is not None and rtl["broken"] and price > rv)
     tl_dn = (rv is not None and not rtl["broken"] and price < rv) or (sv is not None and stl["broken"] and price < sv)
-    s_tl = 1 if tl_up and not tl_dn else -1 if tl_dn and not tl_up else 0
+    s_tl = sgn(tl_up and not tl_dn, tl_dn and not tl_up)
 
-    # the 5 checks (+1 bullish / -1 bearish / 0 neutral)
-    chk = {
-        "VWAP": (1 if price > vw[i] else -1 if price < vw[i] else 0, f"{fmt(vw[i])}"),
-        "EMA 9/21": (1 if (e9[i] or 0) > (e21[i] or 0) else -1, f"{fmt(e9[i])} / {fmt(e21[i])}"),
-        "RSI": (1 if (rsi[i] or 50) > CFG["RSI_UP"] else -1 if (rsi[i] or 50) < CFG["RSI_DN"] else 0, fmt(rsi[i], 1)),
-        "Trendline": (s_tl, ("Sup " + fmt(sv) + (" BROKEN" if stl and stl["broken"] else "") if sv else "Sup -")
-                      + " | " + ("Res " + fmt(rv) + (" BROKEN" if rtl and rtl["broken"] else "") if rv else "Res -")),
-        "PCR": (0 if pcr is None else 1 if pcr > CFG["PCR_BULL"] else -1 if pcr < CFG["PCR_BEAR"] else 0,
-                "-" if pcr is None else f"{pcr:.2f}"),
+    # ---- BIAS score (-10..+10)
+    m, m1 = S["macd"][i], S["macd"][i - 1]
+    s = {
+        "prev": sgn(pdc and price > pdc, pdc and price < pdc),
+        "vwap": sgn(price > vw[i], price < vw[i]),
+        "pcr": 0 if pcr is None else sgn(pcr >= CFG["PCR_BULL"], pcr <= CFG["PCR_BEAR"]),
+        "ema": 1 if (e9[i] or 0) > (e21[i] or 0) else -1,
+        "or": 0 if orh is None or inor else sgn(price > orh, price < orl),
+        "st": S["st"][i] or 0,
+        "rsi": sgn((rsi[i] or 50) > CFG["RSI_UP"], (rsi[i] or 50) < CFG["RSI_DN"]),
+        "macd": 0 if m is None or m1 is None else sgn(m > 0 and m >= m1, m < 0 and m <= m1),
+        "dmi": 0 if adx < CFG["ADX_MIN"] else (1 if pdi > mdi else -1),
+        "htf": S["htf"][i],
     }
-    score = sum(v[0] for v in chk.values())
+    score = sum(s.values())
+    thr = CFG["BIAS_THR"]
+    bias = 1 if score >= thr else -1 if score <= -thr else 0
+    trend4 = s_tl + s["vwap"] + s["ema"] + s["prev"]
+    sug4 = 1 if trend4 >= 3 else -1 if trend4 <= -3 else 0
 
-    # market trend
-    e21_up = e21[i] is not None and e21[i - 5] is not None and e21[i] > e21[i - 5]
-    e21_dn = e21[i] is not None and e21[i - 5] is not None and e21[i] < e21[i - 5]
-    adxv = adx[i] or 0
-    if adxv >= 22 and pdi[i] > mdi[i] and e21_up and price > vw[i]:
-        trend = "📈 TRENDING UP"
-    elif adxv >= 22 and mdi[i] > pdi[i] and e21_dn and price < vw[i]:
-        trend = "📉 TRENDING DOWN"
-    elif adxv < 18:
-        trend = "↔ SIDEWAYS / RANGE"
+    # ---- market type
+    chop, vcross = S["chop"][i] or 50, S["vcross"][i]
+    e21_5 = e21[i - 5] if e21[i - 5] is not None else e21[i]
+    rng20 = max(x["h"] for x in cs[-20:]) - min(x["l"] for x in cs[-20:])
+    ema_flat = abs(e21[i] - e21_5) < A * 0.25
+    if adx >= CFG["TREND_ADX"] and chop < 50 and pdi > mdi and e21[i] > e21_5:
+        regime = 1
+    elif adx >= CFG["TREND_ADX"] and chop < 50 and mdi > pdi and e21[i] < e21_5:
+        regime = -1
+    elif chop > CFG["CHOP_HI"] or vcross >= 4:
+        regime = 2
+    elif adx < 18 or ema_flat or rng20 < A * 4:
+        regime = 3
     else:
-        trend = "〰 WEAK " + ("BULLISH" if score > 0 else "BEARISH" if score < 0 else "MIXED")
-    bias = "BULLISH (CE side)" if score >= 3 else "BEARISH (PE side)" if score <= -3 else "NEUTRAL (wait)"
+        regime = 0
+    reg_txt = {1: "📈 TRENDING UP", -1: "📉 TRENDING DOWN", 2: "🌀 CHOPPY", 3: "↔ SIDEWAYS / RANGE", 0: "〰 WEAK TREND"}[regime]
+    reg_why = {1: "strong move - trade only with the trend", -1: "strong move - trade only with the trend",
+               2: "price whipsawing around VWAP - stoplosses get hit, stay out",
+               3: "no direction, small range - wait for a breakout",
+               0: "trend not confirmed - be careful, smaller size"}[regime]
+    reg_det = f"ADX {adx:.0f}  |  Chop {chop:.0f}  |  VWAP crosses {vcross}/12"
 
-    # entry triggers
+    # ---- breakout + retest (last RETEST_BARS candles)
+    brk_up = brk_dn = None          # (level, bar) of the latest breakout above resistance / below support
+    for k in range(max(1, n - CFG["RETEST_BARS"] - 1), i):
+        s_k, r_k = nearest(levels, cs[k - 1]["c"], buf * 0.2)
+        if r_k is not None and cs[k]["c"] > r_k + buf * 0.2:
+            brk_up = (r_k, k)
+        if s_k is not None and cs[k]["c"] < s_k - buf * 0.2:
+            brk_dn = (s_k, k)
+        if brk_up and cs[k]["c"] < brk_up[0] - buf:
+            brk_up = None
+        if brk_dn and cs[k]["c"] > brk_dn[0] + buf:
+            brk_dn = None
+
     green, red = c["c"] > c["o"], c["c"] < c["o"]
-    trig_ce, trig_pe, lvl_ce, lvl_pe = None, None, None, None
-    if green:
-        if psup and c["l"] <= psup + 0.25 * A and c["c"] > psup:
-            trig_ce, lvl_ce = "Support bounce", psup
-        elif c["l"] <= vw[i] + tlbuf and c["c"] > vw[i] and p["c"] > vw[i - 1]:
-            trig_ce, lvl_ce = "VWAP bounce", vw[i]
-        elif sv and not stl["broken"] and c["l"] <= sv + tlbuf and c["c"] > sv:
-            trig_ce, lvl_ce = "Trendline bounce", sv
-        elif rv and rtl["broken"] and i - rtl["brk"] <= CFG["RETEST_BARS"] and i > rtl["brk"] and c["l"] <= rv + tlbuf and c["c"] > rv:
-            trig_ce, lvl_ce = "Trendline break-retest", rv
-        elif pres and p["c"] <= pres < c["c"]:
-            trig_ce, lvl_ce = "Resistance breakout", pres
-        elif "res" in tl_ev:
-            trig_ce, lvl_ce = "Trendline breakout", rv
-    if red:
-        if pres and c["h"] >= pres - 0.25 * A and c["c"] < pres:
-            trig_pe, lvl_pe = "Resistance rejection", pres
-        elif c["h"] >= vw[i] - tlbuf and c["c"] < vw[i] and p["c"] < vw[i - 1]:
-            trig_pe, lvl_pe = "VWAP rejection", vw[i]
-        elif rv and not rtl["broken"] and c["h"] >= rv - tlbuf and c["c"] < rv:
-            trig_pe, lvl_pe = "Trendline rejection", rv
-        elif sv and stl["broken"] and i - stl["brk"] <= CFG["RETEST_BARS"] and i > stl["brk"] and c["h"] >= sv - tlbuf and c["c"] < sv:
-            trig_pe, lvl_pe = "Trendline break-retest", sv
-        elif psup and p["c"] >= psup > c["c"]:
-            trig_pe, lvl_pe = "Support breakdown", psup
-        elif "sup" in tl_ev:
-            trig_pe, lvl_pe = "Trendline breakdown", sv
+    retest_ce = brk_up is not None and c["l"] <= brk_up[0] + buf and c["c"] > brk_up[0] and green
+    retest_pe = brk_dn is not None and c["h"] >= brk_dn[0] - buf and c["c"] < brk_dn[0] and red
+    vwap_ce = c["l"] <= vw[i] + buf and c["c"] > vw[i] and green and p["c"] > vw[i - 1]
+    vwap_pe = c["h"] >= vw[i] - buf and c["c"] < vw[i] and red and p["c"] < vw[i - 1]
+    sup_ce = sup1 is not None and c["l"] <= sup1 + A * 0.25 and c["c"] > sup1 and green
+    res_pe = res1 is not None and c["h"] >= res1 - A * 0.25 and c["c"] < res1 and red
+    tl_ce = sv is not None and not stl["broken"] and c["l"] <= sv + tlbuf and c["c"] > sv and green
+    tl_ce2 = (rv is not None and rtl["broken"] and i > rtl["brk"] and i - rtl["brk"] <= CFG["RETEST_BARS"]
+              and c["l"] <= rv + tlbuf and c["c"] > rv and green)
+    tl_pe = rv is not None and not rtl["broken"] and c["h"] >= rv - tlbuf and c["c"] < rv and red
+    tl_pe2 = (sv is not None and stl["broken"] and i > stl["brk"] and i - stl["brk"] <= CFG["RETEST_BARS"]
+              and c["h"] >= sv - tlbuf and c["c"] < sv and red)
 
-    def tag(name, lvl):  # name the level type, e.g. "Support bounce (Psy 26,000)"
-        if lvl is None:
-            return name
-        if any(abs(lvl - x) < 0.01 for x in psy):
-            return f"{name} (Psychological {lvl:,.0f})"
-        if lvl in (pdh, pdl, pdc):
-            return f"{name} ({'PDH' if lvl == pdh else 'PDL' if lvl == pdl else 'PDC'} {lvl:,.0f})"
-        return f"{name} ({lvl:,.0f})"
-    if trig_ce:
-        trig_ce = tag(trig_ce, lvl_ce) if "Support" in trig_ce or "Resistance" in trig_ce else trig_ce
-    if trig_pe:
-        trig_pe = tag(trig_pe, lvl_pe) if "Support" in trig_pe or "Resistance" in trig_pe else trig_pe
-    near_psy = min(psy, key=lambda x: abs(x - price))
+    def lvname(lv):
+        if lv is None:
+            return ""
+        if abs(lv - psy_below) < 0.01 or abs(lv - psy_above) < 0.01:
+            return f" (Psychological {lv:,.0f})"
+        for v, nm in ((pdh, "PDH"), (pdl, "PDL"), (pdc, "PDC"), (orh, "OR high"), (orl, "OR low")):
+            if v is not None and abs(lv - v) < 0.01:
+                return f" ({nm} {lv:,.0f})"
+        return f" ({lv:,.0f})"
+
+    if retest_ce:
+        why_ce, lvl_ce = "Retest" + lvname(brk_up[0]), brk_up[0]
+    elif sup_ce:
+        why_ce, lvl_ce = "Support bounce" + lvname(sup1), sup1
+    elif tl_ce:
+        why_ce, lvl_ce = "Trendline bounce", sv
+    elif tl_ce2:
+        why_ce, lvl_ce = "Trendline break-retest", rv
+    elif vwap_ce:
+        why_ce, lvl_ce = "VWAP bounce", vw[i]
+    else:
+        why_ce, lvl_ce = None, None
+    if retest_pe:
+        why_pe, lvl_pe = "Retest" + lvname(brk_dn[0]), brk_dn[0]
+    elif res_pe:
+        why_pe, lvl_pe = "Resistance rejection" + lvname(res1), res1
+    elif tl_pe:
+        why_pe, lvl_pe = "Trendline rejection", rv
+    elif tl_pe2:
+        why_pe, lvl_pe = "Trendline break-retest", sv
+    elif vwap_pe:
+        why_pe, lvl_pe = "VWAP rejection", vw[i]
+    else:
+        why_pe, lvl_pe = None, None
 
     low3, high3 = min(x["l"] for x in cs[-3:]), max(x["h"] for x in cs[-3:])
-    sl_ce = min(min(low3, lvl_ce or low3) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
-    sl_pe = max(max(high3, lvl_pe or high3) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
+    sl_ce = min(min(low3, lvl_ce if lvl_ce is not None else c["l"]) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
+    sl_pe = max(max(high3, lvl_pe if lvl_pe is not None else c["h"]) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
     risk_ce, risk_pe = price - sl_ce, sl_pe - price
     room_ce = (res is None or res - price >= risk_ce) and (rv is None or rtl["broken"] or rv <= price or rv - price >= risk_ce)
     room_pe = (sup is None or price - sup >= risk_pe) and (sv is None or stl["broken"] or sv >= price or price - sv >= risk_pe)
-    bulls = sum(1 for v in chk.values() if v[0] == 1)
-    bears = sum(1 for v in chk.values() if v[0] == -1)
-    setup_ce = (trig_ce and c["c"] > p["h"] and chk["VWAP"][0] == 1 and chk["EMA 9/21"][0] == 1
-                and bulls >= CFG["MIN_CHECKS"] and room_ce)
-    setup_pe = (trig_pe and c["c"] < p["l"] and chk["VWAP"][0] == -1 and chk["EMA 9/21"][0] == -1
-                and bears >= CFG["MIN_CHECKS"] and room_pe)
+    rs = lambda r: r * CFG["DELTA"] * inst["lot"] * CFG["LOTS"]
+    e21_3 = e21[i - 3] if e21[i - 3] is not None else e21[i]
+    adx_ok = adx >= CFG["ADX_MIN"]
+    reg_ok = regime not in (2, 3)
+    ok_ce = dict(bias=bias == 1, regime=reg_ok and regime != -1, trigger=why_ce is not None, conf=c["c"] > p["h"],
+                 slope=e21[i] > e21_3 and price > e21[i], adx=adx_ok, room=room_ce,
+                 risk=risk_ce > 0 and rs(risk_ce) <= CFG["MAX_RISK"], four=trend4 >= 3)
+    ok_pe = dict(bias=bias == -1, regime=reg_ok and regime != 1, trigger=why_pe is not None, conf=c["c"] < p["l"],
+                 slope=e21[i] < e21_3 and price < e21[i], adx=adx_ok, room=room_pe,
+                 risk=risk_pe > 0 and rs(risk_pe) <= CFG["MAX_RISK"], four=trend4 <= -3)
+
+    # zones (boxes on the chart)
+    zones = []
+    if res is not None:
+        zones.append({"lo": res - buf, "hi": res + buf, "kind": "res", "text": f"Resistance {res:,.0f}"})
+    if sup is not None:
+        zones.append({"lo": sup - buf, "hi": sup + buf, "kind": "sup", "text": f"Support {sup:,.0f}"})
+    if bias == 1:
+        zl = (max(sup, vw[i]) if sup is not None else vw[i]) if vw[i] < price else sup
+        if zl is not None:
+            zones.append({"lo": zl - buf, "hi": zl + buf, "kind": "buyce", "text": "BUY CE ZONE"})
+    elif bias == -1:
+        zh = (min(res, vw[i]) if res is not None else vw[i]) if vw[i] > price else res
+        if zh is not None:
+            zones.append({"lo": zh - buf, "hi": zh + buf, "kind": "buype", "text": "BUY PE ZONE"})
 
     return {
-        "t": c["t"], "price": price, "i": i, "atr": A, "pdh": pdh, "pdl": pdl, "pdc": pdc,
-        "e9": e9, "e21": e21, "rsi": rsi, "vw": vw, "adx": adxv,
-        "sup": sup, "res": res, "swings": swings, "near_psy": near_psy, "psy": psy, "psy_major": psy_major,
-        "stl": stl, "rtl": rtl, "tl_events": tl_ev, "chk": chk, "score": score,
-        "trend": trend, "bias": bias, "pattern": candle_pattern(cs), "pcr": pcr,
-        "setup_ce": bool(setup_ce), "setup_pe": bool(setup_pe),
-        "trig_ce": trig_ce, "trig_pe": trig_pe,
-        "sl_ce": sl_ce, "sl_pe": sl_pe, "tgt_ce": price + risk_ce * CFG["RR"], "tgt_pe": price - risk_pe * CFG["RR"],
+        "S": S, "t": c["t"], "i": i, "price": price, "atr": A, "buf": buf,
+        "pdc": pdc, "pdh": pdh, "pdl": pdl, "chg": (price - pdc) / pdc * 100 if pdc else None,
+        "orh": orh, "orl": orl, "inor": inor, "vw": vw, "e9": e9, "e21": e21, "rsi": rsi,
+        "adx": adx, "adx_ok": adx_ok, "pcr": pcr, "s": s, "score": score, "bias": bias,
+        "trend4": trend4, "sug4": sug4, "s_tl": s_tl, "regime": regime, "reg_txt": reg_txt,
+        "reg_why": reg_why, "reg_det": reg_det, "sup": sup, "res": res, "psy": psy, "psy_major": psy_major,
+        "psy_below": psy_below, "psy_above": psy_above, "near_psy": min(psy, key=lambda x: abs(x - price)),
+        "stl": stl, "rtl": rtl, "tl_events": tl_ev, "sv": sv, "rv": rv, "zones": zones,
+        "pattern": candle_pattern(cs), "ok_ce": ok_ce, "ok_pe": ok_pe, "why_ce": why_ce, "why_pe": why_pe,
+        "sl_ce": sl_ce, "sl_pe": sl_pe, "risk_ce": risk_ce, "risk_pe": risk_pe,
+        "tgt_ce": price + risk_ce * CFG["RR"], "tgt_pe": price - risk_pe * CFG["RR"],
+        "rs_ce": rs(risk_ce), "rs_pe": rs(risk_pe), "room_ce": room_ce, "room_pe": room_pe,
     }
 
 
-# ============================================================ chart picture
+# ============================================================ multi-symbol scanner
+def scan_symbol(cs):
+    """Reduced-rule candidate check like the Pine scanner (score out of 8)."""
+    if len(cs) < 40:
+        return None
+    S = compute(cs)
+    thr = round(CFG["BIAS_THR"] * 0.8)
+    n = len(cs)
+
+    def score(k):
+        c = cs[k]
+        pdc, vw, a = S["pdc"][k], S["vw"][k], S["adx"][k] or 0
+        m, m1 = S["macd"][k], S["macd"][k - 1]
+        orh, orl = S["orh"][k], S["orl"][k]
+        return (sgn(pdc and c["c"] > pdc, pdc and c["c"] < pdc) + sgn(c["c"] > vw, c["c"] < vw)
+                + (1 if (S["e9"][k] or 0) > (S["e21"][k] or 0) else -1) + (S["st"][k] or 0)
+                + sgn((S["rsi"][k] or 50) > CFG["RSI_UP"], (S["rsi"][k] or 50) < CFG["RSI_DN"])
+                + (0 if m is None or m1 is None else sgn(m > 0 and m >= m1, m < 0 and m <= m1))
+                + (0 if a < CFG["ADX_MIN"] else (1 if (S["pdi"][k] or 0) > (S["mdi"][k] or 0) else -1))
+                + (0 if orh is None or S["inor"][k] else sgn(c["c"] > orh, c["c"] < orl)))
+
+    def setup(k):
+        c, p, vw = cs[k], cs[k - 1], S["vw"]
+        zb = c["c"] * CFG["ZONE_PCT"] / 100
+        if S["inor"][k]:
+            return 0
+        sc = score(k)
+        if sc >= thr and c["l"] <= vw[k] + zb and c["c"] > vw[k] and c["c"] > c["o"] and p["c"] > vw[k - 1]:
+            return 1
+        if sc <= -thr and c["h"] >= vw[k] - zb and c["c"] < vw[k] and c["c"] < c["o"] and p["c"] < vw[k - 1]:
+            return -1
+        return 0
+
+    last, ago = 0, None
+    prev_set = 0
+    for k in range(max(30, n - 300), n):
+        st = setup(k)
+        t = cs[k]["t"].time()
+        if st != 0 and st != prev_set and CFG["ENTRY_FROM"] <= t < CFG["ENTRY_TO"]:
+            last, ago = st, n - 1 - k
+        prev_set = st
+    sc = score(n - 1)
+    pdc = S["pdc"][-1]
+    return {"price": cs[-1]["c"], "chg": (cs[-1]["c"] - pdc) / pdc * 100 if pdc else None, "score": sc,
+            "bias": 1 if sc >= thr else -1 if sc <= -thr else 0, "last": last, "ago": ago}
+
+
+def yahoo_candles(tickers):
+    import yfinance as yf
+    out = {}
+    df = yf.download(tickers, period="5d", interval="5m", progress=False, auto_adjust=False, group_by="ticker")
+    for tk in tickers:
+        try:
+            d = df[tk] if len(tickers) > 1 else df
+            if hasattr(d.columns, "nlevels") and d.columns.nlevels > 1:
+                d.columns = d.columns.get_level_values(-1)
+            d = d.dropna()
+            cs = []
+            for ts, r in d.iterrows():
+                t = ts.tz_convert("Asia/Kolkata").tz_localize(None).to_pydatetime()
+                cs.append({"t": t, "o": float(r["Open"]), "h": float(r["High"]), "l": float(r["Low"]),
+                           "c": float(r["Close"]), "vw": None})
+            out[tk] = cs
+        except Exception as e:  # noqa
+            log.debug("scanner %s: %s", tk, e)
+    return out
+
+
+# ============================================================ chart picture (Telegram)
 def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     import matplotlib
     matplotlib.use("Agg")
@@ -537,6 +794,7 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     n = len(cs)
     s0 = max(0, n - show)
     xs = list(range(s0, n))
+    pos = {c["t"]: k for k, c in enumerate(cs)}
     bg, fg, grid = "#0f1218", "#d0d4dc", "#232833"
     fig, (ax, ax2) = plt.subplots(2, 1, figsize=(13, 7.5), sharex=True,
                                   gridspec_kw={"height_ratios": [4, 1]}, facecolor=bg)
@@ -551,22 +809,23 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
         col = "#26a69a" if c["c"] >= c["o"] else "#ef5350"
         ax.vlines(k, c["l"], c["h"], color=col, lw=0.8)
         ax.add_patch(plt.Rectangle((k - 0.35, min(c["o"], c["c"])), 0.7, max(abs(c["c"] - c["o"]), 0.01), color=col))
-    vline = [a["vw"][k] if k == s0 or cs[k]["t"].date() == cs[k - 1]["t"].date() else float("nan") for k in xs]
-    ax.plot(xs, vline, color="#ff9800", lw=1.6, label="VWAP")  # gap at each new day
+    newday = lambda k: k != s0 and cs[k]["t"].date() != cs[k - 1]["t"].date()
+    ax.plot(xs, [float("nan") if newday(k) else a["vw"][k] for k in xs], color="#ff9800", lw=1.6, label="VWAP")
     ax.plot(xs, [a["e9"][k] for k in xs], color="#00bcd4", lw=1.1, label="EMA 9")
     ax.plot(xs, [a["e21"][k] for k in xs], color="#ab47bc", lw=1.1, label="EMA 21")
+    pdc_s = a["S"]["pdc"]
+    ax.step(xs, [pdc_s[k] if pdc_s[k] else float("nan") for k in xs], where="post", color="#9e9e9e", lw=1.4, label="Prev close")
     lo = min(cs[k]["l"] for k in xs)
     hi = max(cs[k]["h"] for k in xs)
     pad = (hi - lo) * 0.08
     ax.set_ylim(lo - pad, hi + pad)
-    right = n + 6
+    right = n + 8
+    used = []
 
-    used = []   # label positions, so labels at the same price don't overlap
-
-    def hline(y, color, text, ls="-", lw=1.2):
+    def hline(y, color, text, ls="-", lw=1.2, x0=None):
         if y is None or not (lo - pad <= y <= hi + pad):
             return
-        ax.hlines(y, s0, right, colors=color, linestyles=ls, lw=lw)
+        ax.hlines(y, s0 if x0 is None else x0, right, colors=color, linestyles=ls, lw=lw)
         step = (hi - lo + 2 * pad) * 0.03
         ty = y
         while any(abs(ty - u) < step for u in used):
@@ -574,36 +833,48 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
         used.append(ty)
         ax.text(right, ty, f" {text} {y:,.0f}", color=color, fontsize=8, va="center")
 
-    hline(a["res"], "#ff1744", "RESISTANCE", lw=2)
-    hline(a["sup"], "#00e676", "SUPPORT", lw=2)
-    for y in a["psy"]:
-        major = y in a["psy_major"]
-        hline(y, "#ffd54f", "Psy" + (" ★" if major else ""), ls=":", lw=1.6 if major else 0.9)
-    for y, nm, col in ((a["pdh"], "PDH", "#e57373"), (a["pdl"], "PDL", "#81c784"), (a["pdc"], "PDC", "#9e9e9e")):
-        hline(y, col, nm, ls="--", lw=0.9)
+    zc = {"res": "#ff1744", "sup": "#00e676", "buyce": "#00e676", "buype": "#e040fb"}
+    for z in a["zones"]:
+        x0 = n - 30 if z["kind"] in ("res", "sup") else n - 5
+        ax.add_patch(plt.Rectangle((x0, z["lo"]), right - x0, z["hi"] - z["lo"], color=zc[z["kind"]],
+                                   alpha=0.22 if z["kind"] in ("res", "sup") else 0.35, lw=0))
+        ax.text(x0 + 0.5, z["hi"], z["text"], color=zc[z["kind"]], fontsize=8, va="bottom")
+    for y in (a["psy_below"], a["psy_above"]):
+        hline(y, "#ffd54f", "Psy" + (" ★" if y in a["psy_major"] else ""), ls=":", lw=1.6, x0=n - 50)
+    hline(a["res"], "#ff1744", "Resistance", lw=1.6)
+    hline(a["sup"], "#00e676", "Support", lw=1.6)
     for kind, tl, col in (("sup", a["stl"], "#00c853"), ("res", a["rtl"], "#ff1744")):
         if tl:
             x0 = max(tl["b1"], s0)
-            ax.plot([x0, n - 1], [tl_value(tl, x0), tl_value(tl, n - 1)],
-                    color="#ff9800" if tl["broken"] else col, lw=2, ls="--" if tl["broken"] else "-",
-                    label=("Support TL" if kind == "sup" else "Resistance TL") + (" (broken)" if tl["broken"] else ""))
+            ax.plot([x0, n + 3], [tl_value(tl, x0), tl_value(tl, n + 3)], color="#ff9800" if tl["broken"] else col,
+                    lw=2, ls="--" if tl["broken"] else "-")
+            ax.text(n + 3, tl_value(tl, n + 3), (" Support TL" if kind == "sup" else " Resistance TL")
+                    + (" BROKEN" if tl["broken"] else ""), color="#ff9800" if tl["broken"] else col, fontsize=7)
     for tr in trades:
-        k = tr.get("i")
+        k = pos.get(tr["t"])
         if k is None or k < s0:
             continue
         up = tr["side"] == "CE"
+        ke = pos.get(tr.get("exit_t"), n - 1) if not tr["open"] else n - 1
+        ax.hlines(tr["entry"], k, ke + 1, colors="#2196f3", lw=1.6)
+        ax.hlines(tr["sl"], k, ke + 1, colors="#ff1744", lw=1.4, linestyles="--")
+        ax.hlines(tr["tgt"], k, ke + 1, colors="#69f0ae", lw=1.4, linestyles="--")
+        ax.axvspan(k - 0.5, k + 0.5, color="#00e676" if up else "#ff1744", alpha=0.18)
         y = cs[k]["l"] - pad * 0.3 if up else cs[k]["h"] + pad * 0.3
-        ax.annotate("BUY CE" if up else "BUY PE", (k, y), color="white", fontsize=8, ha="center",
+        ax.annotate("BUY CE" if up else "BUY PE", (k, y), color="black" if up else "white", fontsize=8, ha="center",
                     va="top" if up else "bottom", fontweight="bold",
-                    bbox=dict(boxstyle="round,pad=0.25", fc="#00c853" if up else "#d50000", ec="none"))
-        if tr.get("open"):
-            hline(tr["sl"], "#ff5252", "SL", ls="--")
-            hline(tr["tgt"], "#69f0ae", "TARGET", ls="--")
+                    bbox=dict(boxstyle="round,pad=0.25", fc="#76ff03" if up else "#d50000", ec="none"))
+        if not tr["open"] and tr.get("exit_px") is not None:
+            ax.plot([k, ke], [tr["entry"], tr["exit_px"]], ls=":", lw=1.6, color="#76ff03" if tr["pts"] >= 0 else "#ff1744")
+            ax.annotate(f"EXIT {tr['side']} {tr['pts']:+.1f} pts\n{tr['exit_why']}", (ke, tr["exit_px"]), color="white",
+                        fontsize=7, va="center", ha="left",
+                        bbox=dict(boxstyle="round,pad=0.25", fc="#2e7d32" if tr["pts"] >= 0 else "#c62828", ec="none"))
     ax.legend(loc="upper left", fontsize=8, facecolor=bg, edgecolor=grid, labelcolor=fg)
-    chk = " | ".join(f"{k} {'▲' if v[0] > 0 else '▼' if v[0] < 0 else '•'}" for k, v in a["chk"].items())
-    trend_plain = "".join(ch for ch in a["trend"] if ord(ch) < 0x2190).strip()
-    ax.set_title(f"{title}   {a['price']:,.2f}   {trend_plain}   PCR {fmt(a['pcr'])}\n{chk}",
-                 color=fg, fontsize=10, loc="left")
+    plain = lambda x: "".join(ch for ch in x if ord(ch) < 0x2190).strip()
+    ar = lambda v: "+" if v > 0 else "-" if v < 0 else "0"
+    ax.set_title(f"{title}   {a['price']:,.2f}   {plain(a['reg_txt'])}   BIAS {a['score']:+d}/10   PCR {fmt(a['pcr'])}\n"
+                 f"4-CHECK: Trendline {ar(a['s_tl'])}  VWAP {ar(a['s']['vwap'])}  EMA {ar(a['s']['ema'])}  "
+                 f"Prev close {ar(a['s']['prev'])}  = {a['trend4']:+d}/4", color=fg, fontsize=10, loc="left")
     ax2.plot(xs, [a["rsi"][k] for k in xs], color="#7e57c2", lw=1.2)
     for y, col in ((70, "#ef5350"), (CFG["RSI_UP"], "#555"), (CFG["RSI_DN"], "#555"), (30, "#26a69a")):
         ax2.axhline(y, color=col, lw=0.7, ls=":")
@@ -612,17 +883,17 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     ticks = xs[::12]
     ax2.set_xticks(ticks)
     ax2.set_xticklabels([cs[k]["t"].strftime("%d %H:%M") for k in ticks], fontsize=7)
-    ax2.set_xlim(s0 - 1, right + 10)
+    ax2.set_xlim(s0 - 1, right + 12)
     fig.tight_layout()
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", dpi=110, facecolor=bg)
+    out = io.BytesIO()
+    fig.savefig(out, format="png", dpi=110, facecolor=bg)
     plt.close(fig)
-    return buf.getvalue()
+    return out.getvalue()
 
 
 # ============================================================ Telegram
 def tg_text(text):
-    print("\n" + text.replace("<b>", "").replace("</b>", "") + "\n")
+    print("\n" + text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
     tok, chat = CFG["TELEGRAM_TOKEN"], CFG["TELEGRAM_CHAT_ID"]
     if tok and chat:
         try:
@@ -633,9 +904,11 @@ def tg_text(text):
 
 
 def tg_photo(png, caption):
+    print("\n" + caption.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
     tok, chat = CFG["TELEGRAM_TOKEN"], CFG["TELEGRAM_CHAT_ID"]
-    print("\n" + caption.replace("<b>", "").replace("</b>", "") + "\n")
-    if not (tok and chat):
+    if not (tok and chat) or not png:
+        if tok and chat:
+            tg_text(caption)
         return
     try:
         cap = caption if len(caption) <= 1000 else caption[:990] + "…"
@@ -646,74 +919,132 @@ def tg_photo(png, caption):
         log.error("Telegram photo: %s", e)
 
 
-def arrow(v):
-    return "🟢" if v > 0 else "🔴" if v < 0 else "⚪"
+def floor_t(t, tf):
+    if tf == 5:
+        return t
+    s = dt.datetime.combine(t.date(), OPEN_T)
+    return s + dt.timedelta(minutes=int((t - s).total_seconds() // 60) // tf * tf)
 
 
-def status_text(a, spot=None):
-    px = spot or a["price"]
-    lines = [f"<b>NIFTY {px:,.2f}</b>   ⏰ {now_ist():%H:%M} IST",
-             f"Trend: <b>{a['trend']}</b>  (ADX {a['adx']:.0f})",
-             f"Bias: <b>{a['bias']}</b>  score {a['score']:+d}/5",
-             f"PCR: <b>{fmt(a['pcr'])}</b> " + ("bullish" if a["chk"]["PCR"][0] > 0 else "bearish" if a["chk"]["PCR"][0] < 0 else "neutral"),
-             f"Resistance: <b>{fmt(a['res'], 0)}</b>   Support: <b>{fmt(a['sup'], 0)}</b>",
-             f"Nearest psychological level: <b>{a['near_psy']:,.0f}</b> ({px - a['near_psy']:+,.0f} pts)",
-             "Psychological: " + ", ".join(f"{x:,.0f}{'★' if x in a['psy_major'] else ''}"
-                                           for x in a["psy"] if abs(x - px) <= 2 * CFG["PSY_STEP"]),
-             f"PDH {fmt(a['pdh'], 0)} | PDL {fmt(a['pdl'], 0)} | PDC {fmt(a['pdc'], 0)}"]
-    lines += [f"{arrow(v[0])} {k}: {v[1]}" for k, v in a["chk"].items()]
-    lines.append(f"5-min candle: {a['pattern']}")
-    return "\n".join(lines)
+def agg(cs, tf):
+    out = []
+    for c in cs:
+        b = floor_t(c["t"], tf)
+        if out and out[-1]["t"] == b:
+            o = out[-1]
+            o["h"], o["l"], o["c"] = max(o["h"], c["h"]), min(o["l"], c["l"]), c["c"]
+            o["vw"] = c["vw"] or o["vw"]
+        else:
+            out.append({"t": b, "o": c["o"], "h": c["h"], "l": c["l"], "c": c["c"], "vw": c["vw"]})
+    return out
+
+
+ARW = lambda v: "▲" if v > 0 else "▼" if v < 0 else "•"
 
 
 # ============================================================ bot
+BOTS = {}
+
+
 class Bot:
-    def __init__(self, demo=False):
+    def __init__(self, name="NIFTY", demo=False):
+        self.name, self.inst = name, INSTRUMENTS[name]
         self.demo = demo
-        self.cs = []
-        self.a = None
-        self.trades = []           # history (for markers)
-        self.trade = None          # open trade
-        self.losses = 0
-        self.day = None
-        self.pcr = None
-        self.chain, self.expiry = {}, None
-        self.spot = None
-        self.cur = None            # forming candle
+        self.exp_alerts = {}
+        self.cs, self.a = [], None
+        self.trades, self.trade = [], None
+        self.losses, self.day = 0, None
+        self.last_loss = {"CE": None, "PE": None}
+        self.status = "No signal yet"
+        self.signal_now = None
+        self.tl_marks = []
+        self.pcr, self.chain, self.expiry, self.spot = None, {}, None, None
+        self.cur = None
         self.lock = threading.Lock()
         self.png = None
         self.last_status = 0
+        self.a_cs = []
+        self.old60 = []            # 1-hour candles older than our 5-min history
+        self.vcache = {}
+
+    # ---- helpers
+    def bars_since(self, t):
+        return sum(1 for c in self.cs if c["t"] > t)
+
+    def cool(self, side):
+        t = self.last_loss[side]
+        return t is None or self.bars_since(t) > CFG["COOL_BARS"]
+
+    def time_flags(self, t):
+        early = t < CFG["ENTRY_FROM"]
+        late = t >= CFG["LATE_FROM"]
+        sqoff = t >= CFG["SQUARE_OFF"]
+        return early, late, sqoff
 
     # ---- candle close
     def on_close(self, notify=True, draw=True):
-        a = analyze(self.cs, self.pcr)
+        w = self.cs[-600:]
+        a = analyze(w, self.pcr, self.inst)
         if not a:
             return
         c = self.cs[-1]
-        if self.day != c["t"].date():
-            self.day, self.losses = c["t"].date(), 0
         events = []
-        if "sup" in a["tl_events"]:
-            events.append(f"⚠️ <b>SUPPORT TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(tl_value(a['stl'], a['i']))})\nCE side weak - watch for PE on retest")
-        if "res" in a["tl_events"]:
-            events.append(f"⚠️ <b>RESISTANCE TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(tl_value(a['rtl'], a['i']))})\nPE side weak - watch for CE on retest")
+        if self.day != c["t"].date():
+            if self.trade and self.day is not None:
+                events.append(self.close_trade(self.cs[-2]["c"] if len(self.cs) > 1 else c["c"], "Square-off time", self.cs[-2]["t"]))
+            self.day, self.losses = c["t"].date(), 0
         t = c["t"].time()
-        entry_time = CFG["ENTRY_FROM"] <= t < CFG["ENTRY_TO"] or self.demo
-        if self.trade is None and entry_time and self.losses < CFG["MAX_LOSSES_DAY"]:
-            for side in ("CE", "PE"):
-                if a["setup_" + side.lower()]:
-                    self.trade = {"side": side, "i": a["i"], "t": c["t"], "entry": c["c"], "open": True,
-                                  "sl": a["sl_" + side.lower()], "tgt": a["tgt_" + side.lower()],
-                                  "why": a["trig_" + side.lower()]}
-                    self.trades.append(self.trade)
-                    events.append(self.entry_msg(a))
-                    break
-        if self.trade and (t >= CFG["SQUARE_OFF"] and not self.demo):
-            events.append(self.close_trade(c["c"], "Square-off time"))
+        early, late, sqoff = self.time_flags(t)
+        if self.demo:
+            early = late = sqoff = False
+        self.signal_now = None
+
+        # exits at candle close
+        if self.trade:
+            if sqoff:
+                events.append(self.close_trade(c["c"], "Square-off time", c["t"]))
+            elif CFG["EXIT_ON_FLIP"] and ((self.trade["side"] == "CE" and a["bias"] == -1) or
+                                          (self.trade["side"] == "PE" and a["bias"] == 1)):
+                events.append(self.close_trade(c["c"], "Bias flipped " + ("bearish" if a["bias"] == -1 else "bullish"), c["t"]))
+
+        # trendline breaks
+        for ev in a["tl_events"]:
+            self.tl_marks.append({"t": c["t"], "kind": ev})
+            if ev == "sup":
+                events.append(f"⚠️ <b>{self.name}: SUPPORT TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(a['sv'])})\nCE side weak - watch for PE on retest")
+            else:
+                events.append(f"⚠️ <b>{self.name}: RESISTANCE TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(a['rv'])})\nPE side weak - watch for CE on retest")
+
+        # entries
+        day_ok = CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]
+        in_or = a["inor"] and not self.demo
+        for side in ("CE", "PE"):
+            ok = a["ok_" + side.lower()]
+            setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or
+            if not setup:
+                continue
+            if early:
+                events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER BEFORE 10 AM")
+                break
+            if late or sqoff:
+                break
+            lo = side.lower()
+            self.trade = {"side": side, "t": c["t"], "entry": c["c"], "open": True, "sl": a["sl_" + lo],
+                          "tgt": a["tgt_" + lo], "why": a["why_" + lo], "rs": a["rs_" + lo]}
+            self.trades.append(self.trade)
+            self.status = f"{side} running ({a['why_' + lo]})"
+            self.signal_now = side
+            events.append(self.entry_msg(a))
+            break
+
+        exp = self.expiry_check(a, w)
+        if exp:
+            events.append(exp)
         with self.lock:
-            self.a = a
+            self.a, self.a_cs = a, w
+            self.vcache.clear()
             if draw or (notify and events):
-                self.png = draw_chart(self.cs, a, self.trades)
+                self.png = draw_chart(w, a, self.trades, title=f"{self.name} 5-min")
         for e in events:
             if notify:
                 tg_photo(self.png, e)
@@ -721,176 +1052,455 @@ class Bot:
     def entry_msg(self, a):
         tr = self.trade
         side = tr["side"]
-        atm = round(a["price"] / CFG["STRIKE_STEP"]) * CFG["STRIKE_STEP"]
+        step = self.inst["step"]
+        atm = round(a["price"] / step) * step
         ltp = (self.chain.get(float(atm)) or {}).get("ce_ltp" if side == "CE" else "pe_ltp")
         head = "🟢 <b>BUY CE (Call)</b>" if side == "CE" else "🔴 <b>BUY PE (Put)</b>"
         return "\n".join([
-            f"{head} — NIFTY {a['price']:,.2f}",
+            f"{head} — {self.name} {a['price']:,.2f}",
             f"Option: {atm:.0f} {side}" + (f" @ ₹{ltp:.2f}" if ltp else "") + (f"  exp {self.expiry}" if self.expiry else ""),
-            f"Setup: {tr['why']} + close beyond prev candle",
-            f"SL (spot): <b>{tr['sl']:,.2f}</b>   Target (spot): <b>{tr['tgt']:,.2f}</b>",
-            f"Trend: {a['trend']}   PCR {fmt(a['pcr'])}",
-            *[f"{arrow(v[0])} {k}: {v[1]}" for k, v in a["chk"].items()],
-            f"S {fmt(a['sup'], 0)} | R {fmt(a['res'], 0)}   Candle: {a['pattern']}",
+            f"Setup: {tr['why']}",
+            f"SL (spot): <b>{tr['sl']:,.2f}</b>   Target (spot): <b>{tr['tgt']:,.2f}</b>   R:R 1:{CFG['RR']:g}",
+            f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"BIAS {a['score']:+d}/10   4-check {a['trend4']:+d}/4   PCR {fmt(a['pcr'])}",
+            f"MARKET: {a['reg_txt']}  ({a['reg_det']})",
+            f"Support {fmt(a['sup'], 0)} | Resistance {fmt(a['res'], 0)} | Psy {a['psy_below']:,.0f}/{a['psy_above']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"])
 
-    def close_trade(self, px, why):
+    def close_trade(self, px, why, t=None):
         tr = self.trade
         pts = (px - tr["entry"]) if tr["side"] == "CE" else (tr["entry"] - px)
         if pts < 0:
             self.losses += 1
-        tr["open"], self.trade = False, None
+            self.last_loss[tr["side"]] = t or now_ist()
+        tr.update(open=False, exit_px=px, exit_t=t or (self.cs[-1]["t"] if self.cs else now_ist()),
+                  exit_why=why, pts=pts)
+        self.trade = None
+        self.status = {"Stoploss hit": f"{tr['side']} STOPLOSS HIT", "Target hit": f"{tr['side']} TARGET HIT",
+                       "Square-off time": f"{tr['side']} closed at square-off"}.get(why, f"{tr['side']} EXIT - {why}")
         icon = "✅" if pts >= 0 else "❌"
-        return f"{icon} <b>EXIT {tr['side']}</b> — {why}\nNIFTY {px:,.2f}   Result {pts:+.1f} pts (spot)"
+        return f"{icon} <b>{self.name} EXIT {tr['side']}</b> — {why}\n{self.name} {px:,.2f}   Result {pts:+.1f} pts (spot)"
 
-    def on_tick(self, px):
-        """Check SL / target on every price tick."""
+    def on_tick(self, lo, hi=None, t=None):
+        """SL / target check on every price (lo/hi = candle range in demo)."""
         tr = self.trade
         if not tr:
             return
+        hi = lo if hi is None else hi
         msg = None
         if tr["side"] == "CE":
-            if px <= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit")
-            elif px >= tr["tgt"]:
-                msg = self.close_trade(tr["tgt"], "Target hit 🎯")
+            if lo <= tr["sl"]:
+                msg = self.close_trade(tr["sl"], "Stoploss hit", t)
+            elif hi >= tr["tgt"]:
+                msg = self.close_trade(tr["tgt"], "Target hit", t)
         else:
-            if px >= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit")
-            elif px <= tr["tgt"]:
-                msg = self.close_trade(tr["tgt"], "Target hit 🎯")
-        if msg:
+            if hi >= tr["sl"]:
+                msg = self.close_trade(tr["sl"], "Stoploss hit", t)
+            elif lo <= tr["tgt"]:
+                msg = self.close_trade(tr["tgt"], "Target hit", t)
+        if msg and not self.demo:
             tg_text(msg)
+
+    # ---- the ENTER / DON'T ENTER message (same order as the Pine script)
+    def guide(self, a):
+        now = now_ist()
+        t = now.time() if not self.demo else dt.time(12, 0)
+        early, late, sqoff = self.time_flags(t)
+        tr = self.trade
+        day_ok = CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]
+        b = a["bias"]
+        risk_rs = a["rs_pe"] if b == -1 else a["rs_ce"]
+        room = a["room_ce"] if b == 1 else a["room_pe"] if b == -1 else False
+        if self.signal_now:
+            st, msg = 2, f"BUY {self.signal_now} NOW"
+            why = f"Signal on candle close  |  SL {fmt(tr['sl'])}  |  Target {fmt(tr['tgt'])}" if tr else ""
+        elif tr:
+            st, msg = 3, "IN TRADE - DON'T ADD MORE"
+            why = f"Follow your plan  |  SL {fmt(tr['sl'])}  |  Target {fmt(tr['tgt'])}"
+        else:
+            st, msg = 0, "DON'T ENTER NOW"
+            if not self.demo and (now.weekday() >= 5 or not (OPEN_T <= t < CLOSE_T)):
+                why = "Market closed - showing the last session"
+            elif t < CFG["ENTRY_FROM"]:
+                why = "Before 10 AM - let the market settle"
+            elif late or sqoff:
+                why = "After 3 PM - too late for a new trade"
+            elif not day_ok:
+                why = f"{self.losses} losing trades today - stop for today, protect your capital"
+            elif (b == 1 and not self.cool("CE")) or (b == -1 and not self.cool("PE")):
+                why = "Just took a loss on this side - cooling down, no revenge trade"
+            elif a["regime"] in (2, 3):
+                why = ("CHOPPY market - " if a["regime"] == 2 else "SIDEWAYS market - ") + a["reg_why"]
+            elif (b == 1 and a["regime"] == -1) or (b == -1 and a["regime"] == 1):
+                why = f"Bias says {'CE' if b == 1 else 'PE'} but market is {a['reg_txt']} - don't fight the trend"
+            elif b != 0 and not a["adx_ok"]:
+                why = f"Choppy / sideways market (ADX {a['adx']:.0f} < {CFG['ADX_MIN']}) - signals fail here"
+            elif b == 0:
+                why = f"No clear direction (score {a['score']:+d}/10) - need +{CFG['BIAS_THR']} or -{CFG['BIAS_THR']}"
+            elif (b == 1 and a["trend4"] < 3) or (b == -1 and a["trend4"] > -3):
+                why = (f"4-check (Trendline, VWAP, EMA 9/21, Prev close) is {a['trend4']:+d}/4 - need "
+                       f"{'+3' if b == 1 else '-3'} to agree with the {'CE' if b == 1 else 'PE'} bias")
+            elif risk_rs > CFG["MAX_RISK"]:
+                why = f"Estimated delta risk Rs {risk_rs:,.0f} is above your max {CFG['MAX_RISK']:,.0f} - wait for a pullback"
+            elif not room:
+                why = (f"Too close to resistance {fmt(a['res'])} - no room to target" if b == 1
+                       else f"Too close to support {fmt(a['sup'])} - no room to target")
+            else:
+                st, msg = 1, "WAIT FOR SIGNAL"
+                why = ("CE side - wait for a pullback to VWAP / support / trendline and a GREEN candle close" if b == 1
+                       else "PE side - wait for a pullback to VWAP / resistance / trendline and a RED candle close")
+        return st, msg, why
+
+    def four_text(self, a, with_pcr=True):
+        p = a["s"]["pcr"]
+        pcr_txt = ("neutral" if p == 0 else ("bullish" if p == 1 else "bearish") if a["sug4"] == 0
+                   else "AGREES" if p == a["sug4"] else "DISAGREES - be careful")
+        side = "BUY CE side" if a["sug4"] == 1 else "BUY PE side" if a["sug4"] == -1 else "MIXED - no trade"
+        return (f"4-CHECK:  Trendline {ARW(a['s_tl'])}   VWAP {ARW(a['s']['vwap'])}   EMA 9/21 {ARW(a['s']['ema'])}   "
+                f"Prev close {ARW(a['s']['prev'])}   =  {a['trend4']:+d}/4  ->  {side}"
+                + (f"   |   PCR {fmt(a['pcr'])} {pcr_txt}" if with_pcr else ""))
+
+    def status_msg(self):
+        a = self.a
+        st, msg, why = self.guide(a)
+        icon = ["⛔", "⏳", "✅", "📌"][st]
+        b = a["bias"]
+        lines = [f"📊 <b>{self.name} {self.spot or a['price']:,.2f}</b>  ({fmt(a['chg'])}%)   ⏰ {now_ist():%H:%M}",
+                 f"{icon} <b>{msg}</b>", why,
+                 f"MARKET: <b>{a['reg_txt']}</b>  ({a['reg_det']})",
+                 f"BIAS: <b>{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}</b> ({a['score']:+d}/10, need {CFG['BIAS_THR']})",
+                 f"PCR: <b>{fmt(a['pcr'])}</b> " + ("bullish" if a["s"]["pcr"] > 0 else "bearish" if a["s"]["pcr"] < 0 else "neutral"),
+                 f"Resistance <b>{fmt(a['res'], 0)}</b> | Support <b>{fmt(a['sup'], 0)}</b>",
+                 f"Psychological {a['psy_below']:,.0f} / {a['psy_above']:,.0f}   (nearest {a['near_psy']:,.0f})",
+                 f"VWAP {fmt(a['vw'][-1])} {'Above' if a['price'] > a['vw'][-1] else 'Below'} | EMA 9/21 "
+                 f"{'Up' if a['s']['ema'] > 0 else 'Down'} | RSI {fmt(a['rsi'][-1], 0)}",
+                 self.four_text(a).replace("   ", " ")]
+        if self.trade:
+            tr = self.trade
+            lines.append(f"📌 In trade: {tr['side']} from {tr['entry']:,.2f} | SL {tr['sl']:,.2f} | T {tr['tgt']:,.2f}")
+        return "\n".join(lines)
 
     def send_status(self):
         if not self.a:
             return
         with self.lock:
             png = self.png
-        tg_photo(png, "📊 <b>3-MIN UPDATE</b>\n" + status_text(self.a, self.spot)
-                 + (f"\n📌 In trade: {self.trade['side']} from {self.trade['entry']:,.2f} | SL {self.trade['sl']:,.2f} | T {self.trade['tgt']:,.2f}"
-                    if self.trade else ""))
+        tg_photo(png, self.status_msg())
 
-    # ---- dashboard data
-    def state_json(self):
+    # ---- timeframes
+    def bars(self, tf):
+        """All candles of a timeframe (5 / 15 / 60 minutes)."""
+        if tf == 5:
+            return self.cs
+        bars = agg(self.cs, tf)
+        if tf == 60 and self.old60 and bars:
+            first = bars[0]["t"].date()
+            bars = [b for b in self.old60 if b["t"].date() < first] + bars
+        return bars
+
+    def key(self, tf):
+        return f"{tf}-{len(self.cs)}-{self.cs[-1]['t'].isoformat() if self.cs else ''}"
+
+    def view(self, tf):
+        """(window, analysis) for a timeframe."""
+        if tf == 5:
+            return self.a_cs, self.a
+        k = ("view", self.key(tf), None if self.pcr is None else round(self.pcr, 2))
+        if k not in self.vcache:
+            w = self.bars(tf)[-600:]
+            self.vcache[k] = (w, analyze(w, self.pcr, self.inst))
+        return self.vcache[k]
+
+    def full_json(self, tf):
+        """Whole history + indicator lines for one timeframe (loaded once, then on each new candle)."""
+        k = ("full", self.key(tf))
+        if k in self.vcache:
+            return self.vcache[k]
         with self.lock:
-            a, cs = self.a, list(self.cs[-CFG["HIST_CANDLES"]:])
-            cur = dict(self.cur) if self.cur else None
-        if not a:
+            bars = list(self.bars(tf))
+        if len(bars) < 2:
             return {"ready": False}
-        off = len(self.cs) - len(cs)
+        S = compute(bars)
         ts = lambda t: int((t - dt.datetime(1970, 1, 1)).total_seconds())
-        ser = lambda arr: [{"time": ts(c["t"]), "value": round(arr[k + off], 2)}
-                           for k, c in enumerate(cs) if arr[k + off] is not None]
-        candles = [{"time": ts(c["t"]), "open": c["o"], "high": c["h"], "low": c["l"], "close": c["c"]} for c in cs]
-        if cur and (not cs or cur["t"] > cs[-1]["t"]):
-            candles.append({"time": ts(cur["t"]), "open": cur["o"], "high": cur["h"], "low": cur["l"], "close": cur["c"]})
+
+        def ser(arr, gap_day=False):
+            out = []
+            for j, c in enumerate(bars):
+                v = arr[j]
+                if v is None or (gap_day and j and c["t"].date() != bars[j - 1]["t"].date()):
+                    out.append({"time": ts(c["t"])})          # whitespace keeps both panes aligned
+                else:
+                    out.append({"time": ts(c["t"]), "value": round(v, 2)})
+            return out
+
+        d = {"ready": True, "key": self.key(tf), "tf": tf,
+             "candles": [{"time": ts(c["t"]), "open": round(c["o"], 2), "high": round(c["h"], 2),
+                          "low": round(c["l"], 2), "close": round(c["c"], 2)} for c in bars],
+             "vwap": ser(S["vw"], gap_day=tf != 60), "ema9": ser(S["e9"]), "ema21": ser(S["e21"]),
+             "rsi": ser(S["rsi"]), "pdc": ser(S["pdc"]), "pdh": ser(S["pdh"]), "pdl": ser(S["pdl"]),
+             "st": ser([None if S["st"][j] is None else (bars[j]["l"] if S["st"][j] > 0 else bars[j]["h"]) for j in range(len(bars))])}
+        self.vcache[k] = d
+        return d
+
+    # ---- dashboard data (refreshed every 3 s)
+    def state_json(self, tf=5):
+        with self.lock:
+            cur = dict(self.cur) if self.cur else None
+        cs, a = self.view(tf)
+        overlays = True
+        if not a:                                   # too few candles on this timeframe: panels from 5-min
+            cs, a, overlays = self.a_cs, self.a, False
+            if not a:
+                return {"ready": False}
+        ts = lambda t: int((t - dt.datetime(1970, 1, 1)).total_seconds())
+        r2 = lambda x: None if x is None else round(x, 2)
+        fl = lambda t: floor_t(t, tf)
+        live = None
+        if cur:
+            b = fl(cur["t"])
+            part = [c for c in self.cs[-15:] if fl(c["t"]) == b] + [cur]
+            tfbars = self.bars(tf)
+            if not tfbars or b >= tfbars[-1]["t"]:
+                live = {"time": ts(b), "open": round(part[0]["o"], 2), "high": round(max(x["h"] for x in part), 2),
+                        "low": round(min(x["l"] for x in part), 2), "close": round(cur["c"], 2)}
+        n = len(cs)
         tls = []
-        n = len(self.cs)
         for kind, tl in (("sup", a["stl"]), ("res", a["rtl"])):
-            if tl and tl["b1"] >= off:
+            if tl and overlays:
+                v1 = tl_value(tl, n - 1)
                 tls.append({"kind": kind, "broken": tl["broken"],
-                            "points": [{"time": ts(self.cs[tl["b1"]]["t"]), "value": round(tl["p1"], 2)},
-                                       {"time": ts(self.cs[n - 1]["t"]), "value": round(tl_value(tl, n - 1), 2)}]})
-        markers = [{"time": ts(tr["t"]), "position": "belowBar" if tr["side"] == "CE" else "aboveBar",
-                    "color": "#00c853" if tr["side"] == "CE" else "#ff1744",
-                    "shape": "arrowUp" if tr["side"] == "CE" else "arrowDown", "text": "BUY " + tr["side"]}
-                   for tr in self.trades if tr["t"] >= cs[0]["t"]]
-        return {
-            "ready": True, "candles": candles, "vwap": ser(a["vw"]), "ema9": ser(a["e9"]),
-            "ema21": ser(a["e21"]), "rsi": ser(a["rsi"]), "trendlines": tls, "markers": markers,
-            "levels": {"support": a["sup"], "resistance": a["res"], "pdh": a["pdh"], "pdl": a["pdl"],
-                       "pdc": a["pdc"], "psy": a["psy"], "psy_major": a["psy_major"]},
-            "status": {"spot": self.spot or a["price"], "trend": a["trend"], "bias": a["bias"],
-                       "score": a["score"], "pcr": a["pcr"], "adx": round(a["adx"], 1),
-                       "pattern": a["pattern"], "updated": now_ist().strftime("%d-%b %H:%M:%S"),
-                       "checks": [{"name": k, "dir": v[0], "text": v[1]} for k, v in a["chk"].items()],
-                       "trade": None if not self.trade else {k: self.trade[k] for k in ("side", "entry", "sl", "tgt", "why")}},
-        }
+                            "title": ("Support TL " if kind == "sup" else "Resistance TL ") + ("BROKEN" if tl["broken"] else ""),
+                            "points": [{"time": ts(cs[tl["b1"]]["t"]), "value": r2(tl["p1"])},
+                                       {"time": ts(cs[n - 1]["t"]), "value": r2(v1)}]})
+        markers = []
+        for tr in self.trades:
+            up = tr["side"] == "CE"
+            markers.append({"time": ts(fl(tr["t"])), "position": "belowBar" if up else "aboveBar",
+                            "color": "#76ff03" if up else "#ff1744", "shape": "arrowUp" if up else "arrowDown",
+                            "text": "BUY " + tr["side"]})
+            if not tr["open"] and tr.get("exit_t"):
+                win = tr["pts"] >= 0
+                markers.append({"time": ts(fl(tr["exit_t"])), "position": "aboveBar" if up else "belowBar",
+                                "color": "#43a047" if win else "#e53935", "shape": "circle",
+                                "text": f"EXIT {tr['side']} {tr['pts']:+.1f} pts"})
+        for m in self.tl_marks:
+            markers.append({"time": ts(fl(m["t"])), "position": "belowBar" if m["kind"] == "sup" else "aboveBar",
+                            "color": "#ff9800", "shape": "square", "text": "TL break"})
+        markers.sort(key=lambda m: m["time"])
+        last_t = live["time"] if live else ts(self.bars(tf)[-1]["t"])
+        segs = []
+        for tr in self.trades:
+            t0 = ts(fl(tr["t"]))
+            t1 = ts(fl(tr["exit_t"])) if not tr["open"] else last_t
+            if t1 <= t0:
+                t1 = t0 + tf * 60
+            for key, col, style in (("entry", "#2196f3", 0), ("sl", "#ff1744", 2), ("tgt", "#76ff03", 2)):
+                segs.append({"color": col, "style": style, "points": [{"time": t0, "value": r2(tr[key])},
+                                                                       {"time": t1, "value": r2(tr[key])}]})
+            if not tr["open"]:
+                segs.append({"color": "#76ff03" if tr["pts"] >= 0 else "#ff1744", "style": 1,
+                             "points": [{"time": t0, "value": r2(tr["entry"])}, {"time": t1, "value": r2(tr["exit_px"])}]})
+        st, msg, why = self.guide(a)
+        return {"ready": True, "key": self.key(tf), "tf": tf, "live": live,
+                "trendlines": tls, "markers": markers, "segments": segs, "zones": a["zones"] if overlays else [],
+                "levels": {"support": a["sup"], "resistance": a["res"], "psy": [a["psy_below"], a["psy_above"]],
+                           "psy_major": a["psy_major"]},
+                "banner": {"state": st, "msg": msg, "why": why, "signal": self.signal_now,
+                           "market": f"MARKET: {a['reg_txt']}   ({a['reg_det']})", "regime": a["regime"],
+                           "four": self.four_text(a, with_pcr=False), "sug4": a["sug4"]},
+                "spot": self.spot or a["price"], "chg": r2(a["chg"]), "updated": now_ist().strftime("%d-%b %H:%M:%S"),
+                "table": self.table_rows(a), "scanner": self.scanner_table(self.a)}
 
-    # ---- live loop
-    def run_live(self):
-        nse = NSE()
-        self.cs = load_history()
-        if self.cs:
-            self.on_close(notify=False)
-        tf = CFG["TF_MIN"]
-        while True:
-            wait_for_market()
-            tg_text(f"📡 NIFTY bot started {now_ist():%d-%b %H:%M} IST — {len(self.cs)} candles loaded")
-            last_fut = last_chain = 0
-            basis = None
-            while True:
-                t0 = time.time()
-                now = now_ist()
-                if now.time() >= CLOSE_T or now.weekday() >= 5:
-                    break
-                if t0 - last_chain >= CFG["CHAIN_SECONDS"]:
-                    oc = nse.option_chain()
-                    if oc:
-                        self.pcr, self.chain, self.expiry = oc["pcr"], oc["chain"], oc["expiry"]
-                    last_chain = t0
-                px = nse.spot()
-                if t0 - last_fut >= CFG["FUT_SECONDS"]:
-                    fut = nse.futures()
-                    if fut and fut["price"] and fut["vwap"] and px:
-                        basis = (fut["price"] - px, fut["vwap"])
-                    last_fut = t0
-                if px:
-                    self.spot = px
-                    start = dt.datetime.combine(now.date(), OPEN_T)
-                    b = start + dt.timedelta(minutes=int((now - start).total_seconds() // (tf * 60)) * tf)
-                    if self.cs and b <= self.cs[-1]["t"]:
-                        pass  # history already has this candle
-                    elif self.cur is None or b > self.cur["t"]:
-                        if self.cur:
-                            done = dict(self.cur)
-                            self.cs.append(done)
-                            self.cs = self.cs[-600:]
-                            save_candle(done)
-                            self.on_close()
-                        self.cur = {"t": b, "o": px, "h": px, "l": px, "c": px, "vw": None}
-                    else:
-                        self.cur["h"], self.cur["l"], self.cur["c"] = max(self.cur["h"], px), min(self.cur["l"], px), px
-                    if self.cur and basis:
-                        self.cur["vw"] = basis[1] - basis[0]       # futures VWAP moved onto spot
-                    self.on_tick(px)
-                if t0 - self.last_status >= CFG["STATUS_MINUTES"] * 60 and self.a:
-                    self.send_status()
-                    self.last_status = t0
-                time.sleep(max(0.0, CFG["POLL_SECONDS"] - (time.time() - t0)))
-            if self.cur:
-                self.cs.append(self.cur)
-                save_candle(self.cur)
-                self.cur = None
-                self.on_close()
-            if self.trade:
-                tg_text(self.close_trade(self.spot or self.cs[-1]["c"], "Market closed"))
-            tg_text(f"🔔 Market closed {now_ist():%d-%b}. Bot sleeping till next session.")
+    def table_rows(self, a):
+        b, s, tr = a["bias"], a["s"], self.trade
+        col = lambda v: "up" if v > 0 else "dn" if v < 0 else "nt"
+        vw = a["vw"][-1]
+        cur_risk = a["risk_pe"] if b == -1 else a["risk_ce"]
+        cur_rs = a["rs_pe"] if b == -1 else a["rs_ce"]
+        rs_now = tr["rs"] if tr else cur_rs
+        rw = (abs(tr["tgt"] - tr["entry"]) if tr else cur_risk * CFG["RR"]) * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        day_ok = self.losses < CFG["MAX_LOSSES_DAY"]
+        t = now_ist().time()
+        early = t < CFG["ENTRY_FROM"] and not self.demo
+        sv, rv = a["sv"], a["rv"]
+        tl_txt = (("Sup " + fmt(sv) + (" BROKEN" if a["stl"]["broken"] else "")) if sv else "Sup -") + "  |  " + \
+                 (("Res " + fmt(rv) + (" BROKEN" if a["rtl"]["broken"] else "")) if rv else "Res -")
+        left = [
+            ["BIAS", f"{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}  ({a['score']:+d}/10, need {CFG['BIAS_THR']})", col(b)],
+            ["vs Prev close", f"{fmt(a['pdc'])}  {fmt(a['chg'])}%", col(a["chg"] or 0)],
+            ["VWAP", f"{fmt(vw)}  {'Above' if a['price'] > vw else 'Below'}", col(s["vwap"])],
+            ["PCR", f"{fmt(a['pcr'])}  {'Bullish' if s['pcr'] > 0 else 'Bearish' if s['pcr'] < 0 else 'Neutral'}", col(s["pcr"])],
+            ["EMA 9/21", "Uptrend" if s["ema"] > 0 else "Downtrend", col(s["ema"])],
+            ["Opening range", "Forming..." if a["orh"] is None or a["inor"] else f"{fmt(a['orl'])} - {fmt(a['orh'])}", col(s["or"])],
+            ["Supertrend", "Up" if s["st"] > 0 else "Down", col(s["st"])],
+            ["RSI 14", f"{fmt(a['rsi'][-1], 0)}  {'Bullish' if s['rsi'] > 0 else 'Bearish' if s['rsi'] < 0 else 'Neutral'}", col(s["rsi"])],
+            ["MACD hist", "Rising +" if s["macd"] > 0 else "Falling -" if s["macd"] < 0 else "Mixed", col(s["macd"])],
+            ["DMI +DI/-DI", "Buyers strong" if s["dmi"] > 0 else "Sellers strong" if s["dmi"] < 0 else "No trend (ADX low)", col(s["dmi"])],
+            ["15-min trend", "Up" if s["htf"] > 0 else "Down" if s["htf"] < 0 else "-", col(s["htf"])],
+            ["ADX / losses today", f"{a['adx']:.0f} {'trending' if a['adx_ok'] else 'choppy'}  |  {self.losses} / {CFG['MAX_LOSSES_DAY']}",
+             "up" if a["adx_ok"] and day_ok else "or"],
+            ["Trendlines", tl_txt, col(a["s_tl"])],
+        ]
+        right = [
+            ["Status", "Before 10 AM - NO ENTRY" if early and not tr else self.status, "up" if tr and tr["side"] == "CE" else "dn" if tr else "w"],
+            ["Entry (spot)", fmt(tr["entry"]) if tr else "-", "w"],
+            ["Stoploss (spot)", fmt(tr["sl"]) if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
+            ["Target (spot)", fmt(tr["tgt"]) if tr else "-", "up"],
+            [f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']})", f"{rs_now:,.0f}  " + ("TOO HIGH - skip/reduce" if rs_now > CFG["MAX_RISK"] else "OK"),
+             "dn" if rs_now > CFG["MAX_RISK"] else "up"],
+            ["Est. delta reward Rs", f"{rw:,.0f}   R:R 1:{CFG['RR']:g}", "up"],
+            ["Spot SL points", f"{fmt(abs(tr['entry'] - tr['sl']) if tr else cur_risk)}  (ATR {fmt(a['atr'])})", "w"],
+            ["Resistance", fmt(a["res"]), "dn"],
+            ["Support", fmt(a["sup"]), "up"],
+            ["Psychology", f"{a['psy_below']:,.0f} / {a['psy_above']:,.0f}", "nt"],
+            ["Entry rule", "DON'T ENTER BEFORE 10 AM - wait" if early else "After 10 AM - entries allowed", "or" if early else "up"],
+            ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
+            ["5-min candle", a["pattern"], "w"],
+            ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],
+        ]
+        return {"left": left, "right": right}
 
-    # ---- demo with fake data
-    def run_demo(self, candles=260):
-        random.seed(7)
-        t = dt.datetime.combine(now_ist().date() - dt.timedelta(days=4), OPEN_T)
-        px, drift = 26000.0, 0.0
-        for k in range(candles):
-            if k % 25 == 0:
-                drift = random.choice([-6, -3, 0, 3, 6])
-            o = px
-            c = o + drift + random.gauss(0, 12)
-            h = max(o, c) + abs(random.gauss(0, 7))
-            l = min(o, c) - abs(random.gauss(0, 7))
-            self.cs.append({"t": t, "o": o, "h": h, "l": l, "c": c, "vw": None})
-            px = c
-            t += dt.timedelta(minutes=5)
-            if t.time() >= CLOSE_T:
-                t = dt.datetime.combine(t.date() + dt.timedelta(days=1), OPEN_T)
-            self.pcr = 1.0 + 0.4 * math.sin(k / 15)
-            if len(self.cs) >= 30:
-                self.on_tick(c)
-                last = k >= candles - 60
-                self.on_close(notify=last, draw=(k == candles - 1))
-        self.spot = self.cs[-1]["c"]
+    def scanner_table(self, a=None):
+        t = now_ist().time()
+        early = t < CFG["ENTRY_FROM"] and not self.demo
+        rows = []
+        for name, bot in BOTS.items():
+            if bot is self:
+                continue                      # shown in the banner + table already
+            ba = bot.a
+            if not ba:
+                rows.append([name, "-", None, "-", 0, "Loading…"])
+                continue
+            last = next((tr for tr in reversed(bot.trades)), None)
+            ago = bot.bars_since(last["t"]) if last else None
+            sig = ("CE candidate" if last["side"] == "CE" else "PE candidate") if last else "-"
+            rows.append([name, fmt(bot.spot or ba["price"]), ba["chg"],
+                         f"{ba['score']:+d}/10", ba["bias"],
+                         "Before 10 AM - no entry" if early else sig + (f"  ({ago} bars ago)" if last else "")])
+        for name, r in SCAN_ROWS:
+            if r is None:
+                rows.append([name, "-", None, "-", 0, "No data - check symbol"])
+                continue
+            sg = ("CE candidate" if r["last"] == 1 else "PE candidate" if r["last"] == -1 else "-")
+            rows.append([name, fmt(r["price"]), r["chg"], f"{r['score']:+d}/8", r["bias"],
+                         "Before 10 AM - no entry" if early else sg + (f"  ({r['ago']} bars ago)" if r["ago"] is not None else "")])
+        return rows
+
+    # ---- expiry day
+    def expiry_date(self):
+        if self.expiry:
+            try:
+                return dt.datetime.strptime(self.expiry, "%d-%b-%Y").date()
+            except ValueError:
+                pass
+        wd = self.inst.get("expiry_weekday")
+        if wd is not None:
+            d = now_ist().date()
+            return d + dt.timedelta(days=(wd - d.weekday()) % 7)
+        return None
+
+    def is_expiry(self, d):
+        return self.demo or (self.expiry_date() == d)
+
+    def expiry_text(self):
+        e = self.expiry_date()
+        if not e:
+            return "-"
+        days = (e - now_ist().date()).days
+        return f"{e:%d-%b}  " + ("TODAY - expiry day!" if days == 0 else f"in {days} day(s)")
+
+    def expiry_check(self, a, w):
+        """Expiry-day momentum alert: break of the day's high/low with trend + cheap OTM strike."""
+        if not CFG["EXPIRY_ALERTS"]:
+            return None
+        c, p = w[-1], w[-2]
+        d, t = c["t"].date(), c["t"].time()
+        if not self.is_expiry(d) or not (self.demo or CFG["EXPIRY_FROM"] <= t < CFG["EXPIRY_TO"]):
+            return None
+        today = [x for x in w[:-1] if x["t"].date() == d]
+        if len(today) < 6:
+            return None
+        day_hi, day_lo = max(x["h"] for x in today), min(x["l"] for x in today)
+        s = a["s"]
+        ce = (c["c"] > day_hi and c["c"] > c["o"] and c["c"] > p["h"] and s["ema"] > 0 and s["vwap"] > 0
+              and a["adx"] >= CFG["EXPIRY_ADX"])
+        pe = (c["c"] < day_lo and c["c"] < c["o"] and c["c"] < p["l"] and s["ema"] < 0 and s["vwap"] < 0
+              and a["adx"] >= CFG["EXPIRY_ADX"])
+        if not (ce or pe):
+            return None
+        side = "CE" if ce else "PE"
+        sent = self.exp_alerts.setdefault(d, {"CE": [], "PE": []})[side]
+        if len(sent) >= CFG["EXPIRY_MAX_ALERTS"] or (sent and self.bars_since(sent[-1]) < 6):
+            return None
+        sent.append(c["t"])
+        step, price = self.inst["step"], c["c"]
+        strike = (math.floor(price / step) + 1) * step if side == "CE" else (math.ceil(price / step) - 1) * step
+        row = self.chain.get(float(strike)) or {}
+        prem = row.get("ce_ltp" if side == "CE" else "pe_ltp")
+        cheap = prem is not None and 0 < prem <= self.inst["cheap"]
+        walls = ""
+        if self.chain:
+            near = {k: v for k, v in self.chain.items() if abs(k - price) <= 10 * step}
+            if near:
+                cw = max(near, key=lambda k: near[k]["ce_oi"])
+                pw = max(near, key=lambda k: near[k]["pe_oi"])
+                walls = f"\nCall wall (max CE OI) {cw:,.0f} | Put wall (max PE OI) {pw:,.0f}"
+                if side == "CE" and price > cw:
+                    walls += "\n🔥 Price above the CALL WALL - call writers trapped (short covering)"
+                if side == "PE" and price < pw:
+                    walls += "\n🔥 Price below the PUT WALL - put writers trapped"
+        return "\n".join([
+            f"💥 <b>EXPIRY MOVE - {self.name} {side}</b>  ({'breaks day HIGH' if ce else 'breaks day LOW'} {day_hi if ce else day_lo:,.2f})",
+            f"Spot {price:,.2f}   ADX {a['adx']:.0f}   VWAP {'above' if ce else 'below'}   EMA 9/21 {'up' if ce else 'down'}",
+            f"Strike to watch: <b>{strike:,.0f} {side}</b>" + (f" @ ₹{prem:.2f}" + (" (cheap)" if cheap else " (not cheap)") if prem else ""),
+            f"Expiry: {self.expiry_text()}" + walls,
+            "⚠️ <i>Expiry options can multiply fast but very often go to ZERO. Use only money you can lose, "
+            "small size, strict SL. Not advice.</i>"])
+
+
+
+# ============================================================ demo (fake data)
+def walk(n, px, seed):
+    rnd = random.Random(seed)
+    out, tt, drift = [], dt.datetime.combine(now_ist().date() - dt.timedelta(days=n // 75 + 1), OPEN_T), 0.0
+    for k in range(n):
+        if k % 22 == 0:
+            drift = rnd.choice([-7, -4, 0, 4, 7]) * px / 26000
+        o = px
+        c = o + drift + rnd.gauss(0, 11 * px / 26000)
+        out.append({"t": tt, "o": o, "h": max(o, c) + abs(rnd.gauss(0, 6 * px / 26000)),
+                    "l": min(o, c) - abs(rnd.gauss(0, 6 * px / 26000)), "c": c, "vw": None})
+        px = c
+        tt += dt.timedelta(minutes=5)
+        if tt.time() >= CLOSE_T:
+            tt = dt.datetime.combine(tt.date() + dt.timedelta(days=1), OPEN_T)
+    return out
+
+
+def run_demo_all(candles=900, notify_last=40):
+    global SCAN_ROWS
+    start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000}
+    for j, name in enumerate(CFG["SYMBOLS"]):
+        bot = BOTS[name] = Bot(name, demo=True)
+        allc = walk(candles, float(start_px.get(name, 20000)), 11 + j)
+        step = bot.inst["step"]
+        for k, c in enumerate(allc):
+            bot.on_tick(c["l"], c["h"], c["t"])
+            bot.cs.append(c)
+            bot.pcr = 1.0 + 0.35 * math.sin(k / 18 + j)
+            atm = round(c["c"] / step) * step         # fake option chain so the expiry alert has premiums
+            bot.chain = {float(atm + q * step): {"ce_oi": 1e5 * (1 + abs(q)), "pe_oi": 1e5 * (1 + abs(q + 1)),
+                                                  "ce_ltp": max(1.0, 18 - 7 * q), "pe_ltp": max(1.0, 18 + 7 * q)}
+                         for q in range(-10, 11)}
+            if len(bot.cs) >= 40:
+                bot.on_close(notify=(name == "NIFTY" and k >= candles - notify_last), draw=(k == candles - 1))
+        last = bot.cs[-1]
+        bot.cur = {"t": last["t"] + dt.timedelta(minutes=5), "o": last["c"], "h": last["c"] + 6,
+                   "l": last["c"] - 4, "c": last["c"] + 3, "vw": None}
+        bot.spot = bot.cur["c"]
+    names = [("RELIANCE", 1400), ("HDFCBANK", 990), ("ICICIBANK", 1390), ("SBIN", 960)]
+    SCAN_ROWS = [(nm, scan_symbol(walk(candles, px, 100 + j))) for j, (nm, px) in enumerate(names)]
+    return BOTS
 
 
 def wait_for_market():
@@ -907,75 +1517,135 @@ def wait_for_market():
         time.sleep(min(600, max(5, (nxt - n).total_seconds())))
 
 
+# ============================================================ live data feed (all indices)
+SCAN_ROWS = []
+
+
+class Feed:
+    def __init__(self, bots):
+        self.bots = bots
+        self.nse = NSE()
+        self.sensex = (0, None)
+
+    def scanner_loop(self):
+        global SCAN_ROWS
+        pairs = [p.split("=", 1) for p in CFG["SCAN_SYMBOLS"].split(",") if "=" in p]
+        last = 0
+        while pairs:
+            n = now_ist()
+            busy = n.weekday() < 5 and OPEN_T <= n.time() < CLOSE_T
+            if time.time() - last >= (CFG["SCAN_SECONDS"] if busy else 1800):
+                try:
+                    data = yahoo_candles([tk for _, tk in pairs])
+                    SCAN_ROWS = [(name, scan_symbol(data.get(tk) or [])) for name, tk in pairs]
+                except Exception as e:  # noqa
+                    log.warning("scanner failed: %s", e)
+                last = time.time()
+            time.sleep(10)
+
+    def load(self):
+        for name, bot in self.bots.items():
+            inst = bot.inst
+            if inst["oc"]:
+                oc = self.nse.option_chain(inst["oc"])          # PCR even before the market opens
+                if oc:
+                    bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
+            bot.cs = load_history(name, inst["yahoo"])
+            bot.old60 = load_hourly(inst["yahoo"])
+            if bot.cs:
+                bot.on_close(notify=False)
+
+    def push(self, bot, px, now, basis):
+        tf = CFG["TF_MIN"]
+        bot.spot = px
+        start = dt.datetime.combine(now.date(), OPEN_T)
+        b = start + dt.timedelta(minutes=int((now - start).total_seconds() // (tf * 60)) * tf)
+        if bot.cs and b <= bot.cs[-1]["t"]:
+            return
+        if bot.cur is None or b > bot.cur["t"]:
+            if bot.cur:
+                done = dict(bot.cur)
+                with bot.lock:
+                    bot.cs.append(done)
+                    bot.cs = bot.cs[-9000:]
+                save_candle(bot.name, done)
+                bot.on_close()
+            bot.cur = {"t": b, "o": px, "h": px, "l": px, "c": px, "vw": None}
+        else:
+            bot.cur["h"], bot.cur["l"], bot.cur["c"] = max(bot.cur["h"], px), min(bot.cur["l"], px), px
+        if basis:
+            bot.cur["vw"] = basis[1] - basis[0]          # futures VWAP moved onto spot
+        bot.on_tick(px, t=bot.cur["t"])
+
+    def run(self):
+        self.load()
+        threading.Thread(target=self.scanner_loop, daemon=True).start()
+        names = list(self.bots)
+        while True:
+            wait_for_market()
+            tg_text(f"📡 Bot started {now_ist():%d-%b %H:%M} IST — {', '.join(names)}")
+            last_chain, last_fut, basis = {}, {}, {}
+            rr = 0
+            while True:
+                t0 = time.time()
+                now = now_ist()
+                if now.time() >= CLOSE_T or now.weekday() >= 5:
+                    break
+                # one option chain + one futures request per loop, round robin (keeps NSE requests low)
+                rr += 1
+                nm = names[rr % len(names)]
+                bot = self.bots[nm]
+                if bot.inst["oc"] and t0 - last_chain.get(nm, 0) >= CFG["CHAIN_SECONDS"]:
+                    oc = self.nse.option_chain(bot.inst["oc"])
+                    if oc:
+                        bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
+                    last_chain[nm] = t0
+                spots = self.nse.spots()
+                if bot.inst["oc"] and t0 - last_fut.get(nm, 0) >= CFG["FUT_SECONDS"]:
+                    fut = self.nse.futures(bot.inst["oc"])
+                    px0 = spots.get(bot.inst["nse_index"])
+                    if fut and fut["price"] and fut["vwap"] and px0:
+                        basis[nm] = (fut["price"] - px0, fut["vwap"])
+                    last_fut[nm] = t0
+                for name, b in self.bots.items():
+                    if b.inst["nse_index"]:
+                        px = spots.get(b.inst["nse_index"])
+                    else:                                  # SENSEX from Yahoo every 5 s
+                        if t0 - self.sensex[0] >= 5:
+                            self.sensex = (t0, yahoo_last(b.inst["yahoo"]) or self.sensex[1])
+                        px = self.sensex[1]
+                    if px:
+                        self.push(b, px, now, basis.get(name))
+                    if name in CFG["STATUS_SYMBOLS"] and b.a and t0 - b.last_status >= CFG["STATUS_MINUTES"] * 60:
+                        b.send_status()
+                        b.last_status = t0
+                time.sleep(max(0.0, CFG["POLL_SECONDS"] - (time.time() - t0)))
+            for name, b in self.bots.items():
+                if b.cur:
+                    with b.lock:
+                        b.cs.append(b.cur)
+                    save_candle(name, b.cur)
+                    b.cur = None
+                    b.on_close()
+                if b.trade:
+                    tg_text(b.close_trade(b.spot or b.cs[-1]["c"], "Market closed", b.cs[-1]["t"]))
+            tg_text(f"🔔 Market closed {now_ist():%d-%b}. Bot sleeping till next session.")
+
+
 # ============================================================ web dashboard
-PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NIFTY Bot</title>
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
-<style>body{margin:0;background:#0f1218;color:#d0d4dc;font:14px system-ui,sans-serif}
-header{display:flex;flex-wrap:wrap;gap:14px;align-items:center;padding:10px 14px;border-bottom:1px solid #232833}
-.big{font-size:22px;font-weight:700}.pill{padding:3px 10px;border-radius:12px;background:#232833}
-#chart{height:62vh}#rsi{height:16vh}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;padding:10px 14px}
-.card{background:#171b23;border:1px solid #232833;border-radius:8px;padding:8px 10px}.k{color:#8a93a5;font-size:12px}
-.up{color:#26a69a}.dn{color:#ef5350}.nt{color:#ffd54f}a{color:#8a93a5}</style></head><body>
-<header><span class="big" id="spot">NIFTY</span><span class="pill" id="trend"></span><span class="pill" id="bias"></span>
-<span class="pill" id="pcr"></span><span class="k" id="upd"></span><span style="flex:1"></span><a href="/logout">Logout</a></header>
-<div id="chart"></div><div id="rsi"></div><div class="grid" id="cards"></div>
-<script>
-const opt={layout:{background:{color:'#0f1218'},textColor:'#d0d4dc'},grid:{vertLines:{color:'#1c212b'},horzLines:{color:'#1c212b'}},
- timeScale:{timeVisible:true,secondsVisible:false},rightPriceScale:{borderColor:'#232833'}};
-const ch=LightweightCharts.createChart(document.getElementById('chart'),opt);
-const rc=LightweightCharts.createChart(document.getElementById('rsi'),opt);
-const cs=ch.addCandlestickSeries({upColor:'#26a69a',downColor:'#ef5350',borderVisible:false,wickUpColor:'#26a69a',wickDownColor:'#ef5350'});
-const vw=ch.addLineSeries({color:'#ff9800',lineWidth:2,title:'VWAP',priceLineVisible:false});
-const e9=ch.addLineSeries({color:'#00bcd4',lineWidth:1,title:'EMA9',priceLineVisible:false});
-const e21=ch.addLineSeries({color:'#ab47bc',lineWidth:1,title:'EMA21',priceLineVisible:false});
-const rs=rc.addLineSeries({color:'#7e57c2',lineWidth:1,title:'RSI'});
-[70,55,45,30].forEach(v=>rs.createPriceLine({price:v,color:'#444',lineStyle:2,lineWidth:1,axisLabelVisible:false}));
-let tlS=[],pl=[],first=true;
-ch.timeScale().subscribeVisibleLogicalRangeChange(r=>{if(r)rc.timeScale().setVisibleLogicalRange(r)});
-function cls(d){return d>0?'up':d<0?'dn':'nt'}
-function f(x){return x==null?'-':Number(x).toLocaleString('en-IN',{maximumFractionDigits:2})}
-async function load(){
- const r=await fetch('/api/state');if(r.status==401){location='/login';return}
- const d=await r.json();if(!d.ready)return;
- cs.setData(d.candles);vw.setData(d.vwap);e9.setData(d.ema9);e21.setData(d.ema21);rs.setData(d.rsi);cs.setMarkers(d.markers);
- pl.forEach(p=>cs.removePriceLine(p));pl=[];const L=d.levels;
- const add=(p,c,t,s,w)=>{if(p!=null)pl.push(cs.createPriceLine({price:p,color:c,title:t,lineStyle:s,lineWidth:w}))};
- add(L.resistance,'#ff1744','RESISTANCE',0,2);add(L.support,'#00e676','SUPPORT',0,2);
- add(L.pdh,'#e57373','PDH',2,1);add(L.pdl,'#81c784','PDL',2,1);add(L.pdc,'#9e9e9e','PDC',2,1);
- L.psy.forEach(p=>add(p,'#ffd54f',L.psy_major.includes(p)?'PSY ★':'PSY',1,L.psy_major.includes(p)?2:1));
- const tr=d.status.trade;if(tr){add(tr.sl,'#ff5252','SL',2,2);add(tr.tgt,'#69f0ae','TARGET',2,2);add(tr.entry,'#2196f3','ENTRY',0,1)}
- tlS.forEach(s=>ch.removeSeries(s));tlS=[];
- d.trendlines.forEach(t=>{const s=ch.addLineSeries({color:t.broken?'#ff9800':(t.kind=='sup'?'#00c853':'#ff1744'),lineWidth:2,
-  lineStyle:t.broken?2:0,priceLineVisible:false,lastValueVisible:false});s.setData(t.points);tlS.push(s)});
- if(first){ch.timeScale().fitContent();first=false}
- const S=d.status;document.getElementById('spot').textContent='NIFTY '+f(S.spot);
- document.getElementById('trend').textContent=S.trend+'  ADX '+S.adx;document.getElementById('bias').textContent=S.bias+' ('+(S.score>0?'+':'')+S.score+'/5)';
- document.getElementById('pcr').textContent='PCR '+f(S.pcr);document.getElementById('upd').textContent='updated '+S.updated;
- let h=S.checks.map(c=>`<div class="card"><div class="k">${c.name}</div><div class="${cls(c.dir)}">${c.dir>0?'▲':c.dir<0?'▼':'•'} ${c.text}</div></div>`).join('');
- h+=`<div class="card"><div class="k">Support / Resistance</div><span class="up">${f(L.support)}</span> / <span class="dn">${f(L.resistance)}</span></div>`;
- h+=`<div class="card"><div class="k">Psychological</div>${L.psy.map(f).join(', ')}</div>`;
- h+=`<div class="card"><div class="k">5-min candle</div>${S.pattern}</div>`;
- h+=`<div class="card"><div class="k">Trade</div>${tr?`<b class="${tr.side=='CE'?'up':'dn'}">${tr.side}</b> ${f(tr.entry)} SL ${f(tr.sl)} T ${f(tr.tgt)}`:'No open trade'}</div>`;
- document.getElementById('cards').innerHTML=h;}
-load();setInterval(load,3000);
-</script></body></html>"""
-
-LOGIN = """<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>Login</title>
-<style>body{background:#0f1218;color:#d0d4dc;font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0}
-form{background:#171b23;padding:24px;border-radius:10px;border:1px solid #232833;display:grid;gap:10px;width:260px}
-input,button{padding:9px;border-radius:6px;border:1px solid #333;background:#0f1218;color:#fff}button{background:#2962ff;border:0}</style></head>
-<body><form method="post"><b>NIFTY Bot</b>{err}<input name="u" placeholder="User"><input name="p" type="password" placeholder="Password"><button>Login</button></form></body></html>"""
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def start_web(bot):
+def start_web():
     if not CFG["DASH_PASS"]:
         log.warning("DASH_PASS not set - web dashboard disabled")
         return
-    from flask import Flask, Response, jsonify, redirect, request, session
+    from flask import Flask, Response, jsonify, redirect, request, send_from_directory, session
     app = Flask(__name__)
     app.secret_key = E("DASH_SECRET") or os.urandom(24)
     fails = {}
+    page = open(os.path.join(HERE, "static", "dashboard.html"), encoding="utf-8").read()
+    login_page = open(os.path.join(HERE, "static", "login.html"), encoding="utf-8").read()
 
     def ok():
         return session.get("ok") is True
@@ -986,15 +1656,16 @@ def start_web(bot):
         if request.method == "POST":
             ip = request.remote_addr
             if fails.get(ip, (0, 0))[0] >= 5 and time.time() - fails[ip][1] < 600:
-                return LOGIN.replace("{err}", "<span style='color:#ef5350'>Too many tries, wait 10 min</span>"), 429
+                return login_page.replace("{err}", "<span class='e'>Too many tries, wait 10 min</span>"), 429
             if hmac.compare_digest(request.form.get("u", ""), CFG["DASH_USER"]) and \
                     hmac.compare_digest(request.form.get("p", ""), CFG["DASH_PASS"]):
                 session["ok"] = True
+                session.permanent = True
                 fails.pop(ip, None)
                 return redirect("/")
             fails[ip] = (fails.get(ip, (0, 0))[0] + 1, time.time())
-            err = "<span style='color:#ef5350'>Wrong user or password</span>"
-        return LOGIN.replace("{err}", err)
+            err = "<span class='e'>Wrong user or password</span>"
+        return login_page.replace("{err}", err)
 
     @app.route("/logout")
     def logout():
@@ -1003,25 +1674,59 @@ def start_web(bot):
 
     @app.route("/")
     def home():
-        return PAGE if ok() else redirect("/login")
+        return page if ok() else redirect("/login")
+
+    @app.route("/favicon.ico")
+    def favicon():
+        return Response(status=204)
+
+    @app.route("/static/lw.js")
+    def lw():
+        return send_from_directory(os.path.join(HERE, "static"), "lw.js", max_age=86400)
+
+    def pick():
+        sym = request.args.get("sym", "NIFTY").upper()
+        return BOTS.get(sym) or next(iter(BOTS.values()))
+
+    def tf_arg():
+        try:
+            v = int(request.args.get("tf", "5"))
+        except ValueError:
+            v = 5
+        return v if v in (5, 15, 60) else 5
+
+    def send(obj):
+        body = json.dumps(obj, separators=(",", ":"), default=str).encode()
+        if "gzip" in request.headers.get("Accept-Encoding", "") and len(body) > 2000:
+            return Response(gzip.compress(body, 5), mimetype="application/json", headers={"Content-Encoding": "gzip"})
+        return Response(body, mimetype="application/json")
 
     @app.route("/api/state")
     def api():
         if not ok():
             return jsonify({"error": "login"}), 401
-        return jsonify(bot.state_json())
+        d = pick().state_json(tf_arg())
+        d["symbols"] = list(BOTS)
+        return send(d)
+
+    @app.route("/api/full")
+    def api_full():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        return send(pick().full_json(tf_arg()))
 
     @app.route("/chart.png")
     def png():
         if not ok():
             return redirect("/login")
-        with bot.lock:
-            data = bot.png
+        b = pick()
+        with b.lock:
+            data = b.png
         return Response(data or b"", mimetype="image/png")
 
-    th = threading.Thread(target=lambda: app.run(host="0.0.0.0", port=CFG["WEB_PORT"], threaded=True,
-                                                 use_reloader=False), daemon=True)
-    th.start()
+    app.permanent_session_lifetime = dt.timedelta(days=30)
+    threading.Thread(target=lambda: app.run(host="0.0.0.0", port=CFG["WEB_PORT"], threaded=True,
+                                            use_reloader=False), daemon=True).start()
     log.info("Dashboard on http://0.0.0.0:%d", CFG["WEB_PORT"])
     return app
 
@@ -1030,24 +1735,27 @@ def start_web(bot):
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if "--test" in sys.argv:
-        b = Bot(demo=True)
-        b.run_demo(candles=120)
-        tg_photo(b.png, "✅ <b>Test from NIFTY bot</b> (fake data)\n" + status_text(b.a))
+        CFG["SYMBOLS"] = ["NIFTY"]
+        run_demo_all(candles=300, notify_last=0)
+        b = BOTS["NIFTY"]
+        tg_photo(b.png, "✅ <b>Test from NIFTY bot</b> (fake data)\n" + b.status_msg())
     elif "--demo" in sys.argv:
-        b = Bot(demo=True)
-        b.run_demo()
+        run_demo_all()
         with open(os.path.join(CFG["DATA_DIR"], "chart.png"), "wb") as f:
-            f.write(b.png)
-        print("chart.png written.", "Trades:", [(t["side"], t["why"]) for t in b.trades])
+            f.write(BOTS["NIFTY"].png)
+        for nm, b in BOTS.items():
+            print(nm, "trades:", [(t["side"], t["why"], round(t.get("pts") or 0, 1)) for t in b.trades][-4:])
         if CFG["DASH_PASS"]:
-            start_web(b)
+            start_web()
             print(f"Dashboard: http://localhost:{CFG['WEB_PORT']}  (Ctrl+C to stop)")
             while True:
                 time.sleep(60)
     else:
-        bot = Bot()
-        start_web(bot)
+        for nm in CFG["SYMBOLS"]:
+            if nm in INSTRUMENTS:
+                BOTS[nm] = Bot(nm)
+        start_web()
         try:
-            bot.run_live()
+            Feed(BOTS).run()
         except KeyboardInterrupt:
             print("Stopped.")

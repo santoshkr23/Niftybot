@@ -1,2 +1,2 @@
 # Nifybot
-Nifybot
+Niftybot

@@ -1,6 +1,10 @@
 nifty-bot.env
 *.env
 candles.csv
+candles_*.csv
+paper.json*
+stock_scan.json*
+stock_lists_cache.json*
 chart.png
 venv/
 __pycache__/

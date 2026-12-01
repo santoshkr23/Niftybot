@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#131722">
 <title>NIFTY · OptBuy v14 bot</title>
 <script src="/static/lw.js"></script>
 <style>
@@ -51,11 +52,70 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 .up{color:var(--up)}.dn{color:var(--dn)}.nt{color:var(--nt)}.or{color:var(--or)}.w{color:#fff}.mu{color:var(--mu)}
 .hide{display:none!important}
 #err{position:absolute;bottom:8px;right:80px;z-index:6;background:#c62828;color:#fff;padding:4px 10px;border-radius:4px;display:none}
-@media (max-width:900px){
-  #cbox{height:62vh}
-  #banner,#info,#scan{position:static!important;transform:none;max-width:none!important;min-width:0;width:auto;margin:6px;max-height:none}
-  #banner{order:0} #info{order:3} #scan{order:4}
+/* paper trading */
+#paper{padding:12px;border-top:1px solid var(--line)}
+#paper h3{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
+.p-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.p-head b{font-size:16px;color:#fff}.p-head a{margin-left:auto;color:#82b1ff;padding:6px 0}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin-top:8px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,290px),1fr));gap:8px}
+.tile,.card{background:#171b23;border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
+.tile span{display:block;color:var(--mu);font-size:12px}
+.tile b{font-size:17px;font-variant-numeric:tabular-nums}
+.card .r{display:flex;justify-content:space-between;gap:10px}
+.card .r b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.card .r+.r,.card .r+div{margin-top:3px;color:var(--mu);font-size:12px}
+.card div{overflow-wrap:anywhere}
+.tag{font-size:10px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--mu);font-weight:400}
+#nav{display:none}
+/* phone (also phone held sideways): one screen per tab, tabs at the bottom */
+@media (max-width:900px),(max-height:500px){
+  body{padding-bottom:calc(60px + env(safe-area-inset-bottom))}
+  header{gap:5px 6px;padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left))}
+  #syms{width:100%;overflow-x:auto;scrollbar-width:none}
+  #syms::-webkit-scrollbar{display:none}
+  #syms .btn{flex:1 0 auto}
+  .btn{min-height:40px;padding:8px 9px}
+  body:not([data-tab=chart]) :is(#tfs,#gLay,#gFit,.ohlc){display:none}
+  .sym,.sp,#bBan,#bInfo,#bScan,#bPaper{display:none}
+  #chg{font-size:15px;width:calc(100% - 70px)}
+  header a{order:0!important;margin-left:auto}
+  .ohlc{order:9;width:100%;font-size:12px}
+  #upd{order:10;font-size:11px;width:100%}
+  header a{padding:4px 0}
+  #tfs,#gLay,#gFit{order:2}
+  #layers{position:fixed;top:auto;right:8px;bottom:calc(68px + env(safe-area-inset-bottom));max-height:60vh;overflow:auto}
+  #layers label{padding:9px 4px;font-size:15px}
+  #cbox{height:52vh;height:52dvh;min-height:260px}
+  #rsi{height:90px}
+  #banner,#info,#scan{position:static;transform:none;max-width:none!important;min-width:0;width:auto;margin:6px;max-height:none}
+  #banner{order:0} #info{order:3;font-size:13px} #scan{order:4;font-size:13px}
+  #info table,#scan table{width:100%}
+  #info td{white-space:normal;overflow-wrap:anywhere;padding:8px}
+  #info td.k{width:42%}
+  #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
+  .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
+  #wrap>*,#paper{display:none}
+  body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper{display:block}
+  #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
+    padding-bottom:env(safe-area-inset-bottom)}
+  #nav button{flex:1;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
+  #nav button.on{color:#fff;border-top-color:#2962ff;background:#1c2130}
+}
+@media (max-height:500px){       /* phone held sideways: one-line header, short banner, chart gets the room */
+  header{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  header::-webkit-scrollbar{display:none}
+  header>*{flex:0 0 auto}
+  #syms,#chg,.ohlc,#upd{width:auto}
+  .b-mkt,.b-four{display:none}
+  #banner{display:flex!important;align-items:center}
+  body:not([data-tab=chart]) #banner{display:none!important}
+  #banner>.b-msg{font-size:14px;flex:0 0 auto;align-self:stretch} #banner>.b-why{flex:1;align-self:stretch}
+  #cbox{height:calc(100vh - 148px);height:calc(100dvh - 148px);min-height:150px}
+  #nav button{min-height:44px}
+  body{padding-bottom:calc(48px + env(safe-area-inset-bottom))}
 }
 </style>
 </head>
@@ -68,10 +128,10 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
   <div class="grp" id="tfs">
     <button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
   </div>
-  <div class="grp">
-    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bLay">Layers ▾</button>
+  <div class="grp" id="gLay">
+    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bPaper">Paper</button><button class="btn" id="bLay">Layers ▾</button>
   </div>
-  <div class="grp"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
+  <div class="grp" id="gFit"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
   <span class="sp"></span><span class="mu" id="upd"></span><a href="/logout">Logout</a>
 </header>
 <div id="layers"></div>
@@ -82,6 +142,8 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
   <div id="info"></div>
   <div id="scan"></div>
 </div>
+<div id="paper"></div>
+<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">Paper</button></nav>
 <script>
 const $ = id => document.getElementById(id);
 const store = {get(k, d){try{const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v)}catch(e){return d}},
@@ -93,7 +155,10 @@ let tf = store.get('tf', 5), sym = store.get('sym', 'NIFTY'), symList = [];
 const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', pd:'Prev day close/high/low', st:'Supertrend', zones:'S/R + BUY zones',
                 psy:'Psychology levels', tl:'Trendlines', trades:'Trades (entry/SL/target)', rsi:'RSI pane'};
 const lay = Object.assign({vwap:1, ema:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
-const ui = Object.assign({ban:1, info:1, scan:1}, store.get('ui', {}));
+const ui = Object.assign({ban:1, info:1, scan:1, paper:1}, store.get('ui', {}));
+const phoneMQ = matchMedia('(max-width:900px),(max-height:500px)'), isPhone = () => phoneMQ.matches;   // same rule as the CSS
+let tab = store.get('tab', 'chart');
+if (!['chart', 'info', 'scan', 'paper'].includes(tab)) tab = 'chart';
 
 const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
   grid:{vertLines:{color:'#1a1f2a'}, horzLines:{color:'#1a1f2a'}}, autoSize:true,
@@ -113,18 +178,24 @@ const sSt = L({color:'#29b6f6', lineWidth:1, lineStyle:3});
 const sR = rc.addLineSeries({color:'#b388ff', lineWidth:1, priceLineVisible:false, title:'RSI 14'});
 [70, 55, 45, 30].forEach(v => sR.createPriceLine({price:v, color: v == 70 ? '#ef5350' : v == 30 ? '#26a69a' : '#555', lineStyle:2, lineWidth:1, axisLabelVisible:false}));
 
-// keep price + RSI panes scrolled together
-let syncing = false;
-ch.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r || syncing) return; syncing = true; rc.timeScale().setVisibleLogicalRange(r); syncing = false; });
-rc.timeScale().subscribeVisibleLogicalRangeChange(r => { if (!r || syncing) return; syncing = true; ch.timeScale().setVisibleLogicalRange(r); syncing = false; });
+// keep price + RSI panes scrolled together. Range events arrive late, so only the pane being used leads;
+// otherwise the RSI pane sends its old zoom back to the price chart.
+let lead = 'chart';
+['chart', 'rsi'].forEach(id => ['pointerenter', 'pointerdown', 'touchstart', 'wheel'].forEach(ev => $(id).addEventListener(ev, () => { lead = id; }, {passive:true, capture:true})));
+ch.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && lead === 'chart') rc.timeScale().setVisibleLogicalRange(r); });
+rc.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r && lead === 'rsi') ch.timeScale().setVisibleLogicalRange(r); });
 
-let fullKey = null, nBars = 0, lastBar = null, last = null, priceLines = [], tlSeries = [], segSeries = [], tlSig = '', segSig = '', zones = [], loading = false;
+let needFit = false, fullKey = null, nBars = 0, lastBar = null, last = null, priceLines = [], tlSeries = [], segSeries = [], tlSig = '', segSig = '', zones = [], loading = false;
 
 function applyLayers(){
   sV.applyOptions({visible:!!lay.vwap}); s9.applyOptions({visible:!!lay.ema}); s21.applyOptions({visible:!!lay.ema});
   [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
   $('rsi').classList.toggle('hide', !lay.rsi);
-  $('banner').classList.toggle('hide', !ui.ban); $('info').classList.toggle('hide', !ui.info); $('scan').classList.toggle('hide', !ui.scan);
+  const ph = isPhone();                 // on a phone the bottom tabs decide what is shown
+  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['paper', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
+  document.body.dataset.tab = tab;
+  document.querySelectorAll('#nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); });
+  $('bPaper').classList.toggle('on', !!ui.paper);
   $('bBan').classList.toggle('on', !!ui.ban); $('bInfo').classList.toggle('on', !!ui.info); $('bScan').classList.toggle('on', !!ui.scan);
   document.querySelectorAll('#tfs .btn').forEach(b => b.classList.toggle('on', +b.dataset.tf === tf));
   $('tfl').textContent = tf == 60 ? '1H' : tf; $('syml').textContent = sym;
@@ -139,11 +210,20 @@ $('bLay').onclick = () => { const l = $('layers'); l.style.display = l.style.dis
 $('bBan').onclick = () => { ui.ban ^= 1; store.set('ui', ui); applyLayers(); };
 $('bInfo').onclick = () => { ui.info ^= 1; store.set('ui', ui); applyLayers(); };
 $('bScan').onclick = () => { ui.scan ^= 1; store.set('ui', ui); applyLayers(); };
+$('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); };
+document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
+  tab = b.dataset.tab; store.set('tab', tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
+});
+phoneMQ.addEventListener('change', () => { applyLayers(); if (last) renderPanels(last); });
 $('bFit').onclick = () => showLatest();
-$('bAll').onclick = () => ch.timeScale().fitContent();
+$('bAll').onclick = () => { lead = 'chart'; ch.timeScale().fitContent(); };
 document.querySelectorAll('#tfs .btn').forEach(b => b.onclick = () => { tf = +b.dataset.tf; store.set('tf', tf); fullKey = null; last = null; applyLayers(); tick(true); });
 
-function showLatest(){ const show = window.innerWidth < 900 ? 70 : 140; ch.timeScale().setVisibleLogicalRange({from: nBars - show, to: nBars + 12}); }
+function showLatest(){ lead = 'chart'; const show = isPhone() ? 70 : 140; ch.timeScale().setVisibleLogicalRange({from: nBars - show, to: nBars + 12}); }
+
+// a zoom set while the chart has no width (hidden tab, page opened in the background) comes out wrong, so wait for a width
+function fitWhenReady(){ if (needFit && nBars && ch.timeScale().width() > 0) { needFit = false; showLatest(); } }
+ch.timeScale().subscribeSizeChange(() => setTimeout(fitWhenReady, 0));
 
 async function getJSON(url){
   const r = await fetch(url, {cache:'no-store'});
@@ -158,7 +238,7 @@ async function loadFull(){
   cs.setData(d.candles); sV.setData(d.vwap); s9.setData(d.ema9); s21.setData(d.ema21);
   sPdc.setData(d.pdc); sPdh.setData(d.pdh); sPdl.setData(d.pdl); sSt.setData(d.st); sR.setData(d.rsi);
   nBars = d.candles.length; lastBar = d.candles[nBars - 1]; fullKey = d.key;
-  if (first) showLatest();
+  if (first) { needFit = true; fitWhenReady(); }
   return true;
 }
 
@@ -211,13 +291,13 @@ setInterval(drawZones, 150);
 function renderPanels(s){
   const b = s.banner, icons = ['⛔ ', '⏳ ', '✅ ', '📌 '];
   $('banner').className = b.state == 2 ? (b.signal == 'PE' ? 'st2pe' : 'st2ce') : 'st' + b.state;
-  if (!ui.ban) $('banner').classList.add('hide');
+  if (!ui.ban && !isPhone()) $('banner').classList.add('hide');
   $('bm').textContent = icons[b.state] + b.msg; $('bw').textContent = b.why;
   $('bk').textContent = b.market; $('bk').className = 'b-mkt r' + b.regime;
   $('bf').textContent = b.four; $('bf').className = 'b-four f' + b.sug4;
   const T = s.table, rows = Math.max(T.left.length, T.right.length), cell = x => `<td class="k">${esc(x[0])}</td><td class="${x[2]}">${esc(x[1])}</td>`;
   let h = '<table>';
-  if (window.innerWidth < 900) T.left.concat(T.right).forEach(x => h += `<tr>${cell(x)}</tr>`);   // phone: 2 columns
+  if (isPhone()) T.left.concat(T.right).forEach(x => h += `<tr>${cell(x)}</tr>`);   // phone: 2 columns
   else for (let i = 0; i < rows; i++) h += `<tr>${cell(T.left[i] || ['', '', 'w'])}${cell(T.right[i] || ['', '', 'w'])}</tr>`;
   $('info').innerHTML = h + '</table>';
   const bc = v => v > 0 ? 'up' : v < 0 ? 'dn' : 'nt';
@@ -234,10 +314,36 @@ function renderPanels(s){
   placeBanner();
 }
 
+const rs = x => x == null ? '-' : (x < 0 ? '-' : '+') + '₹' + Math.abs(Math.round(x)).toLocaleString('en-IN');
+const pc = x => x == null ? 'mu' : x > 0 ? 'up' : x < 0 ? 'dn' : 'mu';
+const tile = (k, v, c) => `<div class="tile"><span>${k}</span><b class="${c || 'w'}">${v}</b></div>`;
+
+function renderPaper(p){
+  if (!p) { $('paper').innerHTML = '<div class="mu">Paper trading is off (PAPER=0).</div>'; return; }
+  const a = p.all, when = t => esc(t.slice(5, 16).replace('T', ' ')), none = '<div class="mu">None yet</div>';
+  const name = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}${x.mode ? ` <span class="tag">${esc(x.mode)}</span>` : ''}`;
+  let h = `<div class="p-head"><b>Paper trading</b><span class="mu">Simulated, no real orders. EST = estimate without time decay.</span><a href="/paper.csv">Download CSV</a></div><div class="tiles">` +
+    tile('Balance', '₹' + f(p.balance, 0)) + tile(`Today (${p.today.n})`, rs(p.today.pnl), pc(p.today.pnl)) +
+    tile(`All trades (${a.n})`, rs(a.pnl), pc(a.pnl)) + tile('Win rate', a.win_pct == null ? '-' : f(a.win_pct, 0) + '%') +
+    tile('Average win', rs(a.avg_win), 'up') + tile('Average loss', rs(a.avg_loss), 'dn') +
+    tile('Profit factor', f(a.pf)) + tile('Max drawdown', '₹' + f(a.dd, 0)) + '</div>';
+  h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
+    `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
+    `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div></div>`).join('') + '</div>' : none);
+  const grp = (title, rows) => rows.length ? `<h3>${title}</h3><div class="cards">` + rows.map(g =>
+    `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
+    `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>' : '';
+  h += grp('By setup', p.setups) + grp('By symbol', p.symbols);
+  h += '<h3>Latest closed trades</h3>' + (p.recent.length ? '<div class="cards">' + p.recent.map(x =>
+    `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
+    `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>' : none);
+  if ($('paper')._h !== h) { $('paper')._h = h; $('paper').innerHTML = h; }     // don't redraw while reading / scrolling
+}
+
 // keep the banner in the free space left of the table (never on top of it)
 function placeBanner(){
   const bn = $('banner'), info = $('info');
-  if (window.innerWidth < 900) { bn.style.left = ''; bn.style.maxWidth = ''; return; }
+  if (isPhone()) { bn.style.left = ''; bn.style.maxWidth = ''; return; }
   const free = (ui.info && info.offsetWidth) ? info.offsetLeft : $('cbox').clientWidth - 70;
   bn.style.maxWidth = Math.max(300, free - 16) + 'px';
   bn.style.left = Math.max(8, (free - bn.offsetWidth) / 2) + 'px';
@@ -262,6 +368,7 @@ async function tick(force){
       document.querySelectorAll('#syms .btn').forEach(b => b.onclick = () => { sym = b.dataset.s; store.set('sym', sym); fullKey = null; last = null; applyLayers(); tick(true); });
       applyLayers();
     }
+    renderPaper(s.paper);
     if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
     if (force || s.key !== fullKey) { if (!(await loadFull())) return; }
     if (s.live && lastBar && s.live.time >= lastBar.time) {

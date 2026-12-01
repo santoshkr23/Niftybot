@@ -14,6 +14,12 @@ BUY CE / BUY PE on 5-min candle close, 10:00–15:00 only, when:
 - the candle closes beyond the previous candle's high (for CE) or low (for PE)
 - there is room to the next level, and the estimated risk is ≤ `MAX_RISK`
 
+**Trendline breakout** (`TL_BREAK_ENTRY=1`): BUY on the candle that breaks the trendline, or up to 2 candles later if price
+dips back and closes beyond the line again. It still needs the bias, 4-check, candle confirmation, EMA slope and risk limit,
+and is skipped in a choppy market. ADX and the sideways filter are slow to react to a new breakout, so it checks +DI/-DI instead.
+For room to target it checks only the previous-day high/low and major psychological levels. It won't enter more than
+1.5 ATR from the line. The 2-losses-a-day limit still applies.
+
 Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades a day; no same-side trade for 10 candles after a loss.
 
 **Support/resistance:** swing highs and lows of the last 200 candles, previous-day high/low/close (PDH/PDL/PDC),
@@ -29,10 +35,32 @@ psychological round numbers (Psy, ★ = major) and the opening range.
 - **News & trend every 30 min** (`NEWS_MINUTES`): latest market and crude headlines (Google News, Economic Times,
   Moneycontrol) with a rough news mood from headline keywords. For each symbol it shows which side fits (BUY CE / BUY PE / wait),
   the strike to watch, and whether to enter now.
-- **Commands** — type in your bot's chat: `/status`, `/news`, `/nifty`, `/banknifty`, `/finnifty`, `/sensex`, `/crude`, `/help`.
+- **Commands** — type in your bot's chat: `/status`, `/news`, `/nifty`, `/banknifty`, `/finnifty`, `/sensex`, `/crude`,
+  `/paper`, `/stocks`, `/defence`, `/stock HAL`, `/help`.
   The bot answers only the chat IDs in `TELEGRAM_CHAT_ID`.
 - **Share with others:** put several IDs in `TELEGRAM_CHAT_ID`, comma-separated, or add the bot to a Telegram group
   and add the group's ID (type `/id` in the group to see it).
+
+## Paper trading (`PAPER=1`)
+Every BUY signal automatically becomes a simulated trade. **The bot has no broker connection and never places real orders.**
+- One open trade per symbol, with the same stop-loss, target and exits as the alerts. Skipped if there isn't enough cash.
+- **LTP** results use real option premiums (NIFTY, BANKNIFTY, FINNIFTY). **EST** results are spot points × 0.5 delta, without time
+  decay or IV changes. Crude oil and SENSEX are always EST, so real results can be worse.
+- Includes charges (`PAPER_COST`) and slippage (`PAPER_SLIP`). If price jumps past the stop, the worse price is used.
+- See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
+- Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
+  To start again: stop the bot, rename `paper.json`, start the bot. `PAPER_CAPITAL` only applies to a new account.
+
+## Long-term stock screener (`STOCK_SCAN=1`)
+Checks finished **daily** candles for every NIFTY 200 stock, the NIFTY India Defence index and `DEFENCE_EXTRA`. The two index lists
+come from NSE and update on their own. Extra stocks can be added, but no list is guaranteed to cover every defence company.
+- **Patterns:** 52-week high, flat base, cup, double bottom, ascending triangle and falling trendline breakouts, at most
+  5 sessions old and at most 8% above the breakout level.
+- **Trend score (needs 4/6):** above the 200-day average, 50-day above 200-day, 200-day rising, within 25% of the 52-week high,
+  stronger than NIFTY over 6 months, high volume.
+- **Telegram:** new setups after 16:15 on trading days (🛡 = defence). Commands: `/stocks`, `/defence`, `/stock HAL` (with chart).
+- Stocks with less than about 1 year of price history can't be scored. `/defence` lists the defence stocks it couldn't scan.
+- It only reads charts. It doesn't check results, debt, valuation or news, and it isn't investment advice.
 
 ## Dashboard — `http://YOUR_SERVER_IP:8080`
 - NIFTY / BANKNIFTY / FINNIFTY / SENSEX / CRUDEOIL switch and 5m / 15m / 1H switch (1H = about 6 months of history)
@@ -40,6 +68,8 @@ psychological round numbers (Psy, ★ = major) and the opening range.
 - Table: every indicator, stop-loss, target, risk in ₹, support/resistance, psychology, expiry
 - Chart: VWAP, EMA 9/21, PDC/PDH/PDL, trendlines, S/R and BUY zones, BUY/EXIT labels, entry/SL/target lines, RSI
 - Scanner: the other indices plus stocks
+- Paper trading results
+- **Phone:** works upright or sideways, with Chart / Details / Scanner / Paper tabs at the bottom
 - Each piece of information appears in one place only
 
 ## Install (Ubuntu VPS, as root)

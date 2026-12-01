@@ -34,6 +34,8 @@ import time
 
 import requests
 
+import stock_scan
+
 # ============================================================ settings
 E = os.getenv
 CFG = {
@@ -53,6 +55,10 @@ CFG = {
     "TL_LEN": 8,             # swing strength for trendlines
     "TL_BUF_ATR": 0.25,
     "RETEST_BARS": 20,
+    # enter on the trendline break itself (no retest needed)
+    "TL_BREAK_ENTRY": E("TL_BREAK_ENTRY", "1") == "1",
+    "TL_BREAK_BARS": 2,      # the break candle or up to N candles after it
+    "TL_BREAK_MAX_ATR": 1.5, # don't chase: max distance from the line
     "RSI_UP": 55, "RSI_DN": 45,
     "PCR_BULL": 1.20, "PCR_BEAR": 1.00,
     "BIAS_THR": 6,           # bias needs +6 (CE) / -6 (PE) out of 10, like the Pine script
@@ -63,6 +69,16 @@ CFG = {
     "EXIT_ON_FLIP": True,
     "LOTS": int(E("LOTS", "1")),
     "DELTA": 0.5, "MAX_RISK": float(E("MAX_RISK", "3000")),
+    # paper trading: every signal becomes a simulated trade, no real orders
+    "PAPER": E("PAPER", "1") == "1",
+    "PAPER_CAPITAL": float(E("PAPER_CAPITAL", "100000")),
+    "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
+    "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
+    "PAPER_LTP_SECONDS": 120,                        # option price older than this is not used
+    # long-term chart screener (daily candles): NIFTY 200 + defence stocks
+    "STOCK_SCAN": E("STOCK_SCAN", "1") == "1",
+    "STOCK_SCAN_TIME": E("STOCK_SCAN_TIME", "16:15"),
+    "DEFENCE_EXTRA": E("DEFENCE_EXTRA", stock_scan.DEFENCE_EXTRA),
     "SL_ATR_MIN": 1.0, "SL_BUF_ATR": 0.3, "RR": 2.0,
     "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
                       "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
@@ -750,6 +766,33 @@ def analyze(cs, pcr=None, inst=None):
                  slope=e21[i] < e21_3 and price < e21[i], adx=adx_ok, room=room_pe,
                  risk=risk_pe > 0 and rs(risk_pe) <= CFG["MAX_RISK"], four=trend4 <= -3)
 
+    # ---- trendline breakout: its own rules. ADX and the sideways filter lag behind a fresh break, and the
+    # nearest swing level is usually the one being broken, so it uses +DI/-DI and only the big levels instead.
+    if CFG["TL_BREAK_ENTRY"]:
+        def fresh(tl, v, d):
+            return (tl is not None and tl["broken"] and 0 <= i - tl["brk"] <= CFG["TL_BREAK_BARS"]
+                    and tlbuf < (price - v) * d <= A * CFG["TL_BREAK_MAX_ATR"])
+
+        big = [x for x in [pdh, pdl] + psy_major if x is not None]
+        if not all(ok_ce.values()) and fresh(rtl, rv, 1) and green:
+            sl = min(min(low3, rv) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
+            risk = price - sl
+            ok = dict(bias=bias == 1, regime=regime not in (2, -1), trigger=True, conf=c["c"] > p["h"],
+                      slope=e21[i] > e21_3 and price > e21[i], adx=pdi > mdi,
+                      room=all(x - price >= risk for x in big if x > price),
+                      risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 >= 3)
+            if all(ok.values()):
+                ok_ce, why_ce, sl_ce, risk_ce = ok, "Trendline breakout", sl, risk
+        if not all(ok_pe.values()) and fresh(stl, sv, -1) and red:
+            sl = max(max(high3, sv) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
+            risk = sl - price
+            ok = dict(bias=bias == -1, regime=regime not in (2, 1), trigger=True, conf=c["c"] < p["l"],
+                      slope=e21[i] < e21_3 and price < e21[i], adx=mdi > pdi,
+                      room=all(price - x >= risk for x in big if x < price),
+                      risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 <= -3)
+            if all(ok.values()):
+                ok_pe, why_pe, sl_pe, risk_pe = ok, "Trendline breakout", sl, risk
+
     # zones (boxes on the chart)
     zones = []
     if res is not None:
@@ -1018,6 +1061,229 @@ ARW = lambda v: "▲" if v > 0 else "▼" if v < 0 else "•"
 
 # ============================================================ bot
 BOTS = {}
+PAPER = None               # simulated account (None = off)
+STOCKS = None              # long-term stock screener (None = off)
+
+
+class Paper:
+    """Simulated account. Follows the bot's signals and never sends an order anywhere.
+    LTP = real option premiums on both sides. EST = spot points x DELTA (ignores time decay and IV)."""
+
+    def __init__(self, path=None):
+        self.path, self.lock = path, threading.RLock()
+        self.capital, self.trades = CFG["PAPER_CAPITAL"], []
+        if path and os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    d = json.load(f)
+                self.capital, self.trades = float(d["capital"]), list(d["trades"])
+            except (ValueError, KeyError, TypeError) as e:
+                bad = f"{path}.bad-{int(time.time())}"
+                os.replace(path, bad)                # keep the damaged file, never overwrite it
+                log.error("paper file damaged (%s) - moved to %s, starting a new account", e, bad)
+
+    def save(self):
+        if not self.path:
+            return
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"capital": self.capital, "trades": self.trades}, f, indent=1)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)
+        except OSError as e:
+            log.error("could not save paper trades: %s", e)
+
+    def find(self, sym):
+        return next((x for x in self.trades if x["open"] and x["sym"] == sym), None)
+
+    def closed(self):
+        return [x for x in self.trades if not x["open"] and not x.get("void")]
+
+    def free_cash(self):
+        return (self.capital + sum(x["pnl"] for x in self.closed())
+                - sum(x["reserve"] for x in self.trades if x["open"]))
+
+    @staticmethod
+    def ltp(bot, strike, side, expiry=None):
+        """Option premium, or None when missing, too old or from another expiry."""
+        if time.time() - bot.chain_t > CFG["PAPER_LTP_SECONDS"] or (expiry and expiry != bot.expiry):
+            return None
+        return (bot.chain.get(float(strike)) or {}).get("ce_ltp" if side == "CE" else "pe_ltp") or None
+
+    @staticmethod
+    def value(x, spot, prem):
+        """(P&L in Rs after costs, exit premium or None, LTP/EST)"""
+        slip = CFG["PAPER_SLIP"]
+        if x["prem_in"] and prem:
+            out = max(0.0, prem - slip)
+            return (out - x["prem_in"]) * x["qty"] - x["cost"], out, "LTP"
+        pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
+        # a real entry premium already includes the buy slippage
+        gross = (pts * x["delta"] - slip * (1 if x["prem_in"] else 2)) * x["qty"]
+        if x["prem_in"]:
+            gross = max(gross, -x["prem_in"] * x["qty"])       # an option buyer can't lose more than the premium
+        return gross - x["cost"], None, "EST"
+
+    def open(self, bot, tr):
+        with self.lock:
+            if self.find(bot.name):
+                return ""
+            step, qty = bot.inst["step"], bot.inst["lot"] * CFG["LOTS"]
+            strike = round(tr["entry"] / step) * step
+            prem = self.ltp(bot, strike, tr["side"])
+            prem_in = prem + CFG["PAPER_SLIP"] if prem else None
+            reserve = (prem_in * qty if prem_in else tr["rs"]) + CFG["PAPER_COST"]
+            free = self.free_cash()
+            if reserve > free:
+                return f"📝 Paper: SKIPPED, needs ₹{reserve:,.0f} but only ₹{free:,.0f} is free"
+            self.trades.append({
+                "id": len(self.trades) + 1, "sym": bot.name, "side": tr["side"], "strike": strike,
+                "expiry": bot.expiry if prem_in else None, "qty": qty, "delta": CFG["DELTA"],
+                "cost": CFG["PAPER_COST"], "reserve": reserve, "t": tr["t"].isoformat(), "seen": tr["t"].isoformat(),
+                "spot_in": tr["entry"], "sl": tr["sl"], "tgt": tr["tgt"], "rs": tr["rs"], "why": tr["why"],
+                "prem_in": prem_in, "open": True})
+            self.save()
+            px = f"₹{prem_in:,.2f}" if prem_in else "no live premium, P&amp;L will be an estimate"
+            return f"📝 Paper: BOUGHT {strike:.0f} {tr['side']} x {qty} ({px})"
+
+    def close(self, bot, spot, why, t, live):
+        with self.lock:
+            x = self.find(bot.name)
+            if not x:
+                return ""
+            prem = self.ltp(bot, x["strike"], x["side"], x["expiry"]) if live else None
+            pnl, prem_out, mode = self.value(x, spot, prem)
+            pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
+            x.update(open=False, t_out=t.isoformat(), spot_out=spot, prem_out=prem_out, mode=mode, pts=pts,
+                     pnl=pnl, exit_why=why)
+            self.save()
+            return (f"📝 Paper: SOLD {x['strike']:.0f} {x['side']}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after costs)   "
+                    f"Balance ₹{self.capital + sum(y['pnl'] for y in self.closed()):,.0f}")
+
+    def mark(self, sym, t):
+        """Remember the last candle already checked, so a restart continues after it."""
+        with self.lock:
+            x = self.find(sym)
+            if x and t.isoformat() > x["seen"]:
+                x["seen"] = t.isoformat()
+                self.save()
+
+    def restore(self, bot, now=None):
+        """After a restart: take over the open trade and check the candles missed while the bot was off."""
+        now = now or now_ist()
+        with self.lock:
+            x = self.find(bot.name)
+            if x:
+                day = dt.datetime.fromisoformat(x["t"])
+                seen = dt.datetime.fromisoformat(x["seen"])
+                tr = {"side": x["side"], "t": day, "entry": x["spot_in"], "open": True, "sl": x["sl"],
+                      "tgt": x["tgt"], "why": x["why"], "rs": x["rs"]}
+                bot.trades.append(tr)
+                bot.trade = tr
+                bot.status = f"{x['side']} running ({x['why']})"
+                same = [c for c in bot.cs if c["t"].date() == day.date() and c["t"] >= day]
+                for c in same:
+                    if c["t"] <= seen:
+                        continue
+                    if c["t"].time() >= bot.sess["sqoff"]:
+                        tg_text(bot.close_trade(c["o"], "Square-off time", c["t"], live=False))
+                    else:
+                        bot.on_tick(c["l"], c["h"], c["t"], op=c["o"], live=False)
+                    if not bot.trade:
+                        break
+                    x["seen"] = c["t"].isoformat()
+                if bot.trade and (now.date() > day.date() or now.time() >= bot.sess["sqoff"]):
+                    if same:
+                        tg_text(bot.close_trade(same[-1]["c"], "Square-off time", same[-1]["t"], live=False))
+                    else:                            # no prices for that day: don't invent a result
+                        x.update(open=False, void=True, t_out=now.isoformat(), pnl=0.0, pts=0.0, mode="VOID",
+                                 spot_out=None, prem_out=None, exit_why="No price data")
+                        bot.trades.remove(tr)
+                        bot.trade, bot.status = None, "No signal yet"
+                        log.warning("%s paper trade %s voided: no price data", bot.name, x["id"])
+                self.save()
+            # daily loss limit and cool-down must survive a restart too
+            today = [y for y in self.closed() if y["sym"] == bot.name and y["pts"] < 0
+                     and y["t_out"][:10] == now.date().isoformat()]
+            if today:
+                bot.day, bot.losses = now.date(), len(today)
+                for y in today:
+                    bot.last_loss[y["side"]] = dt.datetime.fromisoformat(y["t_out"])
+
+    @staticmethod
+    def stats(rows):
+        rows = sorted(rows, key=lambda y: y["t_out"])
+        win = [y["pnl"] for y in rows if y["pnl"] > 0]
+        loss = [y["pnl"] for y in rows if y["pnl"] <= 0]
+        bal = peak = dd = 0.0
+        for y in rows:
+            bal += y["pnl"]
+            peak = max(peak, bal)
+            dd = max(dd, peak - bal)
+        return {"n": len(rows), "wins": len(win), "win_pct": 100 * len(win) / len(rows) if rows else None,
+                "pnl": sum(win) + sum(loss), "avg_win": sum(win) / len(win) if win else None,
+                "avg_loss": sum(loss) / len(loss) if loss else None,
+                "pf": sum(win) / -sum(loss) if sum(loss) < 0 else None, "dd": dd,
+                "est": sum(1 for y in rows if y["mode"] == "EST")}
+
+    def view(self, last=15):
+        with self.lock:
+            rows = [dict(y) for y in self.closed()]
+            opens = [dict(y) for y in self.trades if y["open"]]
+        day = now_ist().date().isoformat()
+        for x in opens:
+            b = BOTS.get(x["sym"])
+            spot = b and (b.spot or (b.a or {}).get("price"))
+            if spot:
+                x["pnl"], _, x["mode"] = self.value(x, spot, self.ltp(b, x["strike"], x["side"], x["expiry"]))
+        for y in rows:                               # "Retest (7,846)" and "Retest (7,900)" are one setup
+            y["setup"] = y["why"].split(" (")[0]
+
+        def groups(k):
+            return [dict(self.stats([y for y in rows if y[k] == v]), name=v) for v in sorted({y[k] for y in rows})]
+
+        return {"capital": self.capital, "balance": self.capital + sum(y["pnl"] for y in rows),
+                "today": self.stats([y for y in rows if y["t_out"][:10] == day]), "all": self.stats(rows),
+                "open": opens, "setups": groups("setup"), "symbols": groups("sym"),
+                "recent": sorted(rows, key=lambda y: y["t_out"], reverse=True)[:last]}
+
+    def message(self):
+        v = self.view(5)
+        a, d = v["all"], v["today"]
+
+        def rs(z):
+            return "-" if z is None else f"₹{z:+,.0f}"
+
+        out = ["📝 <b>PAPER TRADING</b> (simulated, no real orders)",
+               f"Balance ₹{v['balance']:,.0f}   (started with ₹{v['capital']:,.0f})",
+               f"Today: {d['n']} trades, {rs(d['pnl'])}",
+               f"All: {a['n']} trades, win rate {fmt(a['win_pct'], 0)}%, {rs(a['pnl'])}",
+               f"Avg win {rs(a['avg_win'])} | Avg loss {rs(a['avg_loss'])} | Profit factor {fmt(a['pf'])} | "
+               f"Max drawdown ₹{a['dd']:,.0f}"]
+        if a["est"]:
+            out.append(f"{a['est']} of {a['n']} results are estimates (spot x delta, no time decay)")
+        for x in v["open"]:
+            out.append(f"📌 OPEN {x['sym']} {x['strike']:.0f} {x['side']}: {rs(x.get('pnl'))} ({x.get('mode', 'no price')})")
+        if v["setups"]:
+            out.append("\n<b>By setup</b>")
+            out += [f"{g['name']}: {g['n']} trades, {fmt(g['win_pct'], 0)}% wins, {rs(g['pnl'])}" for g in v["setups"]]
+        if v["recent"]:
+            out.append("\n<b>Latest</b>")
+            out += [f"{'✅' if x['pnl'] > 0 else '❌'} {x['t_out'][5:16].replace('T', ' ')} {x['sym']} {x['strike']:.0f} "
+                    f"{x['side']} {rs(x['pnl'])} ({x['mode']})" for x in v["recent"]]
+        return "\n".join(out)
+
+    def csv_text(self):
+        cols = ["id", "sym", "side", "strike", "expiry", "qty", "t", "t_out", "spot_in", "spot_out", "sl", "tgt",
+                "prem_in", "prem_out", "pts", "cost", "pnl", "mode", "why", "exit_why", "open"]
+        f = io.StringIO()
+        w = csv.DictWriter(f, cols, extrasaction="ignore")
+        w.writeheader()
+        with self.lock:
+            w.writerows(self.trades)
+        return f.getvalue()
 
 
 class Bot:
@@ -1034,6 +1300,8 @@ class Bot:
         self.signal_now = None
         self.tl_marks = []
         self.pcr, self.chain, self.expiry, self.spot = None, {}, None, None
+        self.chain_t = 0           # when the option chain was last updated
+        self.paper = None          # simulated account, shared by all bots
         self.cur = None
         self.lock = threading.Lock()
         self.png = None
@@ -1057,7 +1325,7 @@ class Bot:
         return early, late, sqoff
 
     # ---- candle close
-    def on_close(self, notify=True, draw=True):
+    def on_close(self, notify=True, draw=True, enter=True):
         w = self.cs[-600:]
         a = analyze(w, self.pcr, self.inst)
         if not a:
@@ -1096,7 +1364,7 @@ class Bot:
         for side in ("CE", "PE"):
             ok = a["ok_" + side.lower()]
             setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or
-            if not setup:
+            if not setup or not enter:
                 continue
             if early:
                 events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER "
@@ -1110,9 +1378,12 @@ class Bot:
             self.trades.append(self.trade)
             self.status = f"{side} running ({a['why_' + lo]})"
             self.signal_now = side
-            events.append(self.entry_msg(a))
+            note = self.paper.open(self, self.trade) if self.paper else ""
+            events.append(self.entry_msg(a) + ("\n" + note if note else ""))
             break
 
+        if self.paper:
+            self.paper.mark(self.name, c["t"])
         exp = self.expiry_check(a, w)
         if exp:
             events.append(exp)
@@ -1144,7 +1415,8 @@ class Bot:
             f"Support {fmt(a['sup'], 0)} | Resistance {fmt(a['res'], 0)} | Psy (Psychological levels) {a['psy_below']:,.0f}/{a['psy_above']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"])
 
-    def close_trade(self, px, why, t=None):
+    def close_trade(self, px, why, t=None, fill=None, live=True):
+        """fill = the price paper trading gets (a stop can fill worse than its level)."""
         tr = self.trade
         pts = (px - tr["entry"]) if tr["side"] == "CE" else (tr["entry"] - px)
         if pts < 0:
@@ -1156,25 +1428,31 @@ class Bot:
         self.status = {"Stoploss hit": f"{tr['side']} STOPLOSS HIT", "Target hit": f"{tr['side']} TARGET HIT",
                        "Square-off time": f"{tr['side']} closed at square-off"}.get(why, f"{tr['side']} EXIT - {why}")
         icon = "✅" if pts >= 0 else "❌"
-        return f"{icon} <b>{self.name} EXIT {tr['side']}</b> — {why}\n{self.name} {px:,.2f}   Result {pts:+.1f} pts (spot)"
+        # an old candle must not be priced with today's option premium
+        live = live and tr["exit_t"].date() == now_ist().date()
+        note = self.paper.close(self, px if fill is None else fill, why, tr["exit_t"], live) if self.paper else ""
+        return (f"{icon} <b>{self.name} EXIT {tr['side']}</b> — {why}\n{self.name} {px:,.2f}   "
+                f"Result {pts:+.1f} pts (spot)" + ("\n" + note if note else ""))
 
-    def on_tick(self, lo, hi=None, t=None):
-        """SL / target check on every price (lo/hi = candle range in demo)."""
+    def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        """SL / target check on every price (lo/hi = candle range in demo, op = its open for gaps)."""
         tr = self.trade
         if not tr:
             return
+        gap = lo if hi is None else op               # price actually seen when a stop is jumped over
+        sl_fill = tr["sl"] if gap is None else min(tr["sl"], gap) if tr["side"] == "CE" else max(tr["sl"], gap)
         hi = lo if hi is None else hi
         msg = None
         if tr["side"] == "CE":
             if lo <= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit", t)
+                msg = self.close_trade(tr["sl"], "Stoploss hit", t, sl_fill, live)
             elif hi >= tr["tgt"]:
-                msg = self.close_trade(tr["tgt"], "Target hit", t)
+                msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
         else:
             if hi >= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit", t)
+                msg = self.close_trade(tr["sl"], "Stoploss hit", t, sl_fill, live)
             elif lo <= tr["tgt"]:
-                msg = self.close_trade(tr["tgt"], "Target hit", t)
+                msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
         if msg and not self.demo:
             tg_text(msg)
 
@@ -1565,10 +1843,12 @@ def walk(n, px, seed, sess=None):
 
 
 def run_demo_all(candles=900, notify_last=40):
-    global SCAN_ROWS
+    global SCAN_ROWS, PAPER
+    PAPER = Paper() if CFG["PAPER"] else None        # in memory only: demo never touches the real paper file
     start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000, "CRUDEOIL": 5600}
     for j, name in enumerate(CFG["SYMBOLS"]):
         bot = BOTS[name] = Bot(name, demo=True)
+        bot.paper = PAPER
         allc = walk(candles, float(start_px.get(name, 20000)), 11 + j, bot.sess)
         step = bot.inst["step"]
         for k, c in enumerate(allc):
@@ -1754,6 +2034,10 @@ HELP = ("🤖 <b>Commands</b>\n"
         "/status - one-line view of every symbol\n"
         "/news - headlines + which side (CE / PE) fits now\n"
         "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
+        "/paper - paper trading results\n"
+        "/stocks - NIFTY 200 long-term chart setups\n"
+        "/defence - all defence stocks\n"
+        "/stock HAL - one stock with its daily chart\n"
         "/id - show this chat's ID\n"
         "/help - this list")
 
@@ -1771,6 +2055,27 @@ def summary_message():
     return "\n".join(lines)
 
 
+def stock_command(cmd, text, chat=None):
+    if not STOCKS:
+        tg_text("The stock scanner is off (STOCK_SCAN=0).", chat)
+    elif cmd == "stocks":
+        tg_text(STOCKS.stocks_msg(), chat)
+    elif cmd in ("defence", "defense"):
+        tg_text(STOCKS.defence_msg(), chat)
+    else:
+        arg = text.strip().split()[1:]
+        if not arg:
+            tg_text("Type the NSE symbol too, e.g. /stock HAL", chat)
+            return
+        sym = arg[0].upper().replace(".NS", "")
+        png = None
+        try:
+            png = STOCKS.chart(sym)
+        except Exception as e:  # noqa
+            log.warning("stock chart %s: %s", sym, e)
+        tg_photo(png, STOCKS.stock_msg(sym), chat)
+
+
 def handle_command(text, chat=None):
     cmd = text.strip().split()[0].split("@")[0].lstrip("/").lower() if text.strip() else ""
     sym = ALIASES.get(cmd, cmd.upper())
@@ -1780,6 +2085,10 @@ def handle_command(text, chat=None):
         tg_text(news_message(), chat)
     elif cmd == "status":
         tg_text(summary_message(), chat)
+    elif cmd in ("stocks", "defence", "defense", "stock"):
+        stock_command(cmd, text, chat)
+    elif cmd == "paper":
+        tg_text(PAPER.message() if PAPER else "Paper trading is off (PAPER=0).", chat)
     elif sym in BOTS:
         b = BOTS[sym]
         if not b.a:
@@ -1858,10 +2167,13 @@ class Feed:
                 oc = self.nse.option_chain(inst["oc"])          # PCR even before the market opens
                 if oc:
                     bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
+                    bot.chain_t = time.time()
             bot.cs = load_history(name, inst["yahoo"], inst.get("fx"), bot.sess)
             bot.old60 = load_hourly(inst["yahoo"], inst.get("fx"), bot.sess)
             if bot.cs:
-                bot.on_close(notify=False)
+                bot.on_close(notify=False, enter=False)     # the last candle is old: never enter on it
+            if bot.paper:
+                bot.paper.restore(bot)
 
     def mcx_loop(self, bot):
         """Crude oil: MCX hours 09:00-23:30/23:55, price = WTI (Yahoo) x USD/INR, every 5 s."""
@@ -1882,6 +2194,8 @@ class Feed:
                         if bot.trade:
                             tg_text(bot.close_trade(bot.spot or bot.cs[-1]["c"], "Market closed", bot.cs[-1]["t"]))
                         tg_text(f"🔔 {bot.name}: MCX closed {now:%d-%b %H:%M}.")
+                        if bot.paper:
+                            tg_text(bot.paper.message())
                     was_open = False
                     time.sleep(30)
                     continue
@@ -1930,6 +2244,9 @@ class Feed:
                 threading.Thread(target=self.mcx_loop, args=(b,), daemon=True).start()
         if CFG["NEWS_MINUTES"] > 0:
             threading.Thread(target=news_loop, daemon=True).start()
+        if STOCKS:
+            threading.Thread(target=STOCKS.loop, args=(tg_text, dt.time(*map(int, CFG["STOCK_SCAN_TIME"].split(":"))), now_ist),
+                             daemon=True).start()
         if CFG["TG_COMMANDS"]:
             threading.Thread(target=command_loop, daemon=True).start()
         eq = {k: b for k, b in self.bots.items() if b.sess is SESS_EQ}
@@ -1956,6 +2273,7 @@ class Feed:
                     oc = self.nse.option_chain(bot.inst["oc"])
                     if oc:
                         bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
+                        bot.chain_t = time.time()
                     last_chain[nm] = t0
                 spots = self.nse.spots()
                 if bot.inst["oc"] and t0 - last_fut.get(nm, 0) >= CFG["FUT_SECONDS"]:
@@ -1987,6 +2305,8 @@ class Feed:
                 if b.trade:
                     tg_text(b.close_trade(b.spot or b.cs[-1]["c"], "Market closed", b.cs[-1]["t"]))
             tg_text(f"🔔 Market closed {now_ist():%d-%b}. Bot sleeping till next session.")
+            if PAPER:
+                tg_text(PAPER.message())
 
 
 # ============================================================ web dashboard
@@ -2064,6 +2384,7 @@ def start_web():
             return jsonify({"error": "login"}), 401
         d = pick().state_json(tf_arg())
         d["symbols"] = list(BOTS)
+        d["paper"] = PAPER.view() if PAPER else None
         return send(d)
 
     @app.route("/api/full")
@@ -2071,6 +2392,13 @@ def start_web():
         if not ok():
             return jsonify({"error": "login"}), 401
         return send(pick().full_json(tf_arg()))
+
+    @app.route("/paper.csv")
+    def paper_csv():
+        if not ok():
+            return redirect("/login")
+        return Response(PAPER.csv_text() if PAPER else "", mimetype="text/csv",
+                        headers={"Content-Disposition": "attachment; filename=paper_trades.csv"})
 
     @app.route("/chart.png")
     def png():
@@ -2108,9 +2436,14 @@ if __name__ == "__main__":
             while True:
                 time.sleep(60)
     else:
+        if CFG["PAPER"]:
+            PAPER = Paper(os.path.join(CFG["DATA_DIR"], "paper.json"))
+        if CFG["STOCK_SCAN"]:
+            STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
         for nm in CFG["SYMBOLS"]:
             if nm in INSTRUMENTS:
                 BOTS[nm] = Bot(nm)
+                BOTS[nm].paper = PAPER
         start_web()
         try:
             Feed(BOTS).run()

@@ -6,7 +6,7 @@ Reads live prices every second, builds 5-minute candles and sends Telegram alert
 BUY CE / BUY PE, EXIT, trendline broken, a 3-minute status update and an expiry-day momentum alert.
 Web dashboard (login): http://YOUR_SERVER_IP:8080, with 5m / 15m / 1H and an index switch.
 
-Signal rules follow the Pine script: BIAS score >= 6/10, 4-check >= 3/4, market-type filter,
+Signal rules started from the Pine script: BIAS score from 6 checks (BIAS_THR), 4-check >= 3/4, market-type filter,
 trigger (retest / VWAP / support / trendline), confirmation candle, room to target and a risk limit.
 See README.md. Mechanical signals on the underlying, NOT financial advice.
 
@@ -34,6 +34,7 @@ import time
 
 import requests
 
+import stock_options
 import stock_scan
 
 # ============================================================ settings
@@ -59,9 +60,11 @@ CFG = {
     "TL_BREAK_ENTRY": E("TL_BREAK_ENTRY", "1") == "1",
     "TL_BREAK_BARS": 2,      # the break candle or up to N candles after it
     "TL_BREAK_MAX_ATR": 1.5, # don't chase: max distance from the line
-    "RSI_UP": 55, "RSI_DN": 45,
+    "RSI_UP": 50, "RSI_DN": 45,
     "PCR_BULL": 1.20, "PCR_BEAR": 1.00,
-    "BIAS_THR": 6,           # bias needs +6 (CE) / -6 (PE) out of 10, like the Pine script
+    "BIAS_THR": int(E("BIAS_THR", "5")),     # bias needs +5 (CE) / -5 (PE) out of BIAS_MAX
+    "BIAS_MAX": 6,           # number of checks in the score
+    "BB_LEN": 20, "BB_MULT": 2.0,            # Bollinger Bands: shown only, not part of the score
     "ST_FACTOR": 3.0, "ST_LEN": 10,
     "ADX_MIN": 18, "TREND_ADX": 22, "CHOP_HI": 61.8,
     "ZONE_PCT": 0.05,        # zone width % of price
@@ -79,6 +82,13 @@ CFG = {
     "STOCK_SCAN": E("STOCK_SCAN", "1") == "1",
     "STOCK_SCAN_TIME": E("STOCK_SCAN_TIME", "16:15"),
     "DEFENCE_EXTRA": E("DEFENCE_EXTRA", stock_scan.DEFENCE_EXTRA),
+    # stock option ideas (paper test): 50-day average + daily MACD + volume, checked against news and results dates
+    "OPT_SCAN": E("OPT_SCAN", "1") == "1",
+    "OPT_SCAN_TIME": E("OPT_SCAN_TIME", "19:30"),
+    "OPT_PE": E("OPT_PE", "0") == "1",                       # put ideas (much worse in the backtest)
+    "OPT_MAX_RISK": float(E("OPT_MAX_RISK", "10000")),       # max estimated loss at SL for 1 lot, Rs
+    "OPT_VOLUME": float(E("OPT_VOLUME", "1.5")),             # stock volume vs its 20-day average
+    "OPT_TOP": int(E("OPT_TOP", "3")),                       # max ideas a day
     "SL_ATR_MIN": 1.0, "SL_BUF_ATR": 0.3, "RR": 2.0,
     "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
                       "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
@@ -104,7 +114,7 @@ T = lambda h, m=0: dt.time(h, m)
 # trading sessions (IST)
 SESS_EQ = {"open": OPEN_T, "close": CLOSE_T, "or_end": OR_END, "entry_from": T(10), "entry_to": T(15),
            "late": T(15), "sqoff": T(15, 15), "exp_from": T(12, 30), "exp_to": T(15)}
-SESS_MCX = {"open": T(9), "close": T(23, 55), "or_end": T(9, 15), "entry_from": T(9, 30), "entry_to": T(23, 0),
+SESS_MCX = {"open": T(9), "close": T(23, 55), "or_end": T(9, 15), "entry_from": T(10), "entry_to": T(23, 0),
             "late": T(23, 0), "sqoff": T(23, 20), "exp_from": None, "exp_to": None}
 
 
@@ -534,6 +544,29 @@ def macd_hist_s(cl):
     return h
 
 
+def bb_s(v, n, mult):
+    """Bollinger Bands: (middle, upper, lower) = SMA and population standard deviation."""
+    mid, up, lo = [None] * len(v), [None] * len(v), [None] * len(v)
+    for i in range(n - 1, len(v)):
+        w = v[i - n + 1:i + 1]
+        m = sum(w) / n
+        sd = math.sqrt(sum((x - m) ** 2 for x in w) / n)
+        mid[i], up[i], lo[i] = m, m + mult * sd, m - mult * sd
+    return mid, up, lo
+
+
+def macd_cross(h):
+    """(direction, candles ago) of the MACD histogram's latest move across zero, or None."""
+    for k in range(len(h) - 1, 0, -1):
+        if h[k] is None or h[k - 1] is None:
+            return None
+        if h[k] > 0 >= h[k - 1]:
+            return 1, len(h) - 1 - k
+        if h[k] < 0 <= h[k - 1]:
+            return -1, len(h) - 1 - k
+    return None
+
+
 def chop_s(cs, n=14):
     out = [None] * len(cs)
     for i in range(n, len(cs)):
@@ -557,6 +590,7 @@ def compute(cs, sess=None):
     atr, adx, pdi, mdi = atr_adx_s(cs, 14)
     S = {"cl": cl, "e9": ema_s(cl, 9), "e21": ema_s(cl, 21), "rsi": rsi_s(cl), "atr": atr, "adx": adx,
          "pdi": pdi, "mdi": mdi, "vw": vwap_s(cs), "macd": macd_hist_s(cl), "chop": chop_s(cs)}
+    S["bbm"], S["bbu"], S["bbl"] = bb_s(cl, CFG["BB_LEN"], CFG["BB_MULT"])
     S["st"] = supertrend_s(cs, atr_adx_s(cs, CFG["ST_LEN"])[0], CFG["ST_FACTOR"])
     days = {}
     for c in cs:
@@ -644,19 +678,24 @@ def analyze(cs, pcr=None, inst=None):
     tl_dn = (rv is not None and not rtl["broken"] and price < rv) or (sv is not None and stl["broken"] and price < sv)
     s_tl = sgn(tl_up and not tl_dn, tl_dn and not tl_up)
 
-    # ---- BIAS score (-10..+10)
+    # ---- BIAS score (-6..+6)
     m, m1 = S["macd"][i], S["macd"][i - 1]
     s = {
         "prev": sgn(pdc and price > pdc, pdc and price < pdc),
         "vwap": sgn(price > vw[i], price < vw[i]),
-        "pcr": 0 if pcr is None else sgn(pcr >= CFG["PCR_BULL"], pcr <= CFG["PCR_BEAR"]),
         "ema": 1 if (e9[i] or 0) > (e21[i] or 0) else -1,
         "or": 0 if orh is None or inor else sgn(price > orh, price < orl),
-        "st": S["st"][i] or 0,
         "rsi": sgn((rsi[i] or 50) > CFG["RSI_UP"], (rsi[i] or 50) < CFG["RSI_DN"]),
-        "macd": 0 if m is None or m1 is None else sgn(m > 0 and m >= m1, m < 0 and m <= m1),
-        "dmi": 0 if adx < CFG["ADX_MIN"] else (1 if pdi > mdi else -1),
         "htf": S["htf"][i],
+    }
+    # shown on the dashboard only: never part of the score or of any BUY / EXIT rule
+    info = {
+        "pcr": 0 if pcr is None else sgn(pcr >= CFG["PCR_BULL"], pcr <= CFG["PCR_BEAR"]),
+        "macd": 0 if m is None or m1 is None else sgn(m > 0 and m >= m1, m < 0 and m <= m1),
+        "macd_cross": macd_cross(S["macd"]),
+        "dmi": 0 if adx < CFG["ADX_MIN"] else sgn(pdi > mdi, pdi < mdi),
+        "pdi": pdi, "mdi": mdi,
+        "bb": (S["bbl"][i], S["bbm"][i], S["bbu"][i]),
     }
     score = sum(s.values())
     thr = CFG["BIAS_THR"]
@@ -669,9 +708,9 @@ def analyze(cs, pcr=None, inst=None):
     e21_5 = e21[i - 5] if e21[i - 5] is not None else e21[i]
     rng20 = max(x["h"] for x in cs[-20:]) - min(x["l"] for x in cs[-20:])
     ema_flat = abs(e21[i] - e21_5) < A * 0.25
-    if adx >= CFG["TREND_ADX"] and chop < 50 and pdi > mdi and e21[i] > e21_5:
+    if adx >= CFG["TREND_ADX"] and chop < 50 and e21[i] > e21_5:
         regime = 1
-    elif adx >= CFG["TREND_ADX"] and chop < 50 and mdi > pdi and e21[i] < e21_5:
+    elif adx >= CFG["TREND_ADX"] and chop < 50 and e21[i] < e21_5:
         regime = -1
     elif chop > CFG["CHOP_HI"] or vcross >= 4:
         regime = 2
@@ -767,7 +806,7 @@ def analyze(cs, pcr=None, inst=None):
                  risk=risk_pe > 0 and rs(risk_pe) <= CFG["MAX_RISK"], four=trend4 <= -3)
 
     # ---- trendline breakout: its own rules. ADX and the sideways filter lag behind a fresh break, and the
-    # nearest swing level is usually the one being broken, so it uses +DI/-DI and only the big levels instead.
+    # nearest swing level is usually the one being broken, so it skips them and uses only the big levels.
     if CFG["TL_BREAK_ENTRY"]:
         def fresh(tl, v, d):
             return (tl is not None and tl["broken"] and 0 <= i - tl["brk"] <= CFG["TL_BREAK_BARS"]
@@ -778,7 +817,7 @@ def analyze(cs, pcr=None, inst=None):
             sl = min(min(low3, rv) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
             risk = price - sl
             ok = dict(bias=bias == 1, regime=regime not in (2, -1), trigger=True, conf=c["c"] > p["h"],
-                      slope=e21[i] > e21_3 and price > e21[i], adx=pdi > mdi,
+                      slope=e21[i] > e21_3 and price > e21[i],
                       room=all(x - price >= risk for x in big if x > price),
                       risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 >= 3)
             if all(ok.values()):
@@ -787,7 +826,7 @@ def analyze(cs, pcr=None, inst=None):
             sl = max(max(high3, sv) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
             risk = sl - price
             ok = dict(bias=bias == -1, regime=regime not in (2, 1), trigger=True, conf=c["c"] < p["l"],
-                      slope=e21[i] < e21_3 and price < e21[i], adx=mdi > pdi,
+                      slope=e21[i] < e21_3 and price < e21[i],
                       room=all(price - x >= risk for x in big if x < price),
                       risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 <= -3)
             if all(ok.values()):
@@ -812,7 +851,7 @@ def analyze(cs, pcr=None, inst=None):
         "S": S, "t": c["t"], "i": i, "price": price, "atr": A, "buf": buf,
         "pdc": pdc, "pdh": pdh, "pdl": pdl, "chg": (price - pdc) / pdc * 100 if pdc else None,
         "orh": orh, "orl": orl, "inor": inor, "vw": vw, "e9": e9, "e21": e21, "rsi": rsi,
-        "adx": adx, "adx_ok": adx_ok, "pcr": pcr, "s": s, "score": score, "bias": bias,
+        "adx": adx, "adx_ok": adx_ok, "pcr": pcr, "s": s, "info": info, "score": score, "bias": bias,
         "trend4": trend4, "sug4": sug4, "s_tl": s_tl, "regime": regime, "reg_txt": reg_txt,
         "reg_why": reg_why, "reg_det": reg_det, "reg_det_plain": reg_det_plain, "sup": sup, "res": res, "psy": psy, "psy_major": psy_major,
         "psy_below": psy_below, "psy_above": psy_above, "near_psy": min(psy, key=lambda x: abs(x - price)),
@@ -826,23 +865,20 @@ def analyze(cs, pcr=None, inst=None):
 
 # ============================================================ multi-symbol scanner
 def scan_symbol(cs):
-    """Reduced-rule candidate check like the Pine scanner (score out of 8)."""
+    """Reduced-rule candidate check for other stocks (same 6-check score)."""
     if len(cs) < 40:
         return None
     S = compute(cs)
-    thr = round(CFG["BIAS_THR"] * 0.8)
+    thr = CFG["BIAS_THR"]
     n = len(cs)
 
     def score(k):
         c = cs[k]
-        pdc, vw, a = S["pdc"][k], S["vw"][k], S["adx"][k] or 0
-        m, m1 = S["macd"][k], S["macd"][k - 1]
+        pdc, vw = S["pdc"][k], S["vw"][k]
         orh, orl = S["orh"][k], S["orl"][k]
         return (sgn(pdc and c["c"] > pdc, pdc and c["c"] < pdc) + sgn(c["c"] > vw, c["c"] < vw)
-                + (1 if (S["e9"][k] or 0) > (S["e21"][k] or 0) else -1) + (S["st"][k] or 0)
+                + (1 if (S["e9"][k] or 0) > (S["e21"][k] or 0) else -1) + S["htf"][k]
                 + sgn((S["rsi"][k] or 50) > CFG["RSI_UP"], (S["rsi"][k] or 50) < CFG["RSI_DN"])
-                + (0 if m is None or m1 is None else sgn(m > 0 and m >= m1, m < 0 and m <= m1))
-                + (0 if a < CFG["ADX_MIN"] else (1 if (S["pdi"][k] or 0) > (S["mdi"][k] or 0) else -1))
                 + (0 if orh is None or S["inor"][k] else sgn(c["c"] > orh, c["c"] < orl)))
 
     def setup(k):
@@ -920,10 +956,19 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     ax.plot(xs, [float("nan") if newday(k) else a["vw"][k] for k in xs], color="#ff9800", lw=1.6, label="VWAP")
     ax.plot(xs, [a["e9"][k] for k in xs], color="#00bcd4", lw=1.1, label="EMA 9")
     ax.plot(xs, [a["e21"][k] for k in xs], color="#ab47bc", lw=1.1, label="EMA 21")
+    nan = lambda key: [float("nan") if a["S"][key][k] is None else a["S"][key][k] for k in xs]
+    up, low = nan("bbu"), nan("bbl")
+    ax.fill_between(xs, low, up, color="#64b5f6", alpha=0.06, lw=0)
+    ax.plot(xs, up, color="#64b5f6", lw=0.9, alpha=0.8, label=f"Bollinger {CFG['BB_LEN']}, {CFG['BB_MULT']:g}")
+    ax.plot(xs, low, color="#64b5f6", lw=0.9, alpha=0.8)
+    ax.plot(xs, nan("bbm"), color="#64b5f6", lw=0.7, ls="--", alpha=0.6)
     pdc_s = a["S"]["pdc"]
     ax.step(xs, [pdc_s[k] if pdc_s[k] else float("nan") for k in xs], where="post", color="#9e9e9e", lw=1.4, label="PDC")
     lo = min(cs[k]["l"] for k in xs)
     hi = max(cs[k]["h"] for k in xs)
+    for tr in trades:
+        if tr["open"]:                               # keep the running trade's SL and target in view
+            lo, hi = min(lo, tr["sl"], tr["tgt"]), max(hi, tr["sl"], tr["tgt"])
     pad = (hi - lo) * 0.08
     ax.set_ylim(lo - pad, hi + pad)
     right = n + 8
@@ -957,8 +1002,14 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
                     lw=2, ls="--" if tl["broken"] else "-")
             ax.text(n + 3, tl_value(tl, n + 3), (" Support TL" if kind == "sup" else " Resistance TL")
                     + (" BROKEN" if tl["broken"] else ""), color="#ff9800" if tl["broken"] else col, fontsize=7)
+            used.append(tl_value(tl, n + 3))         # so the next labels keep clear of it
     for tr in trades:
         k = pos.get(tr["t"])
+        if tr["open"]:                               # labelled lines up to the right edge, also for an older entry
+            x0 = s0 if k is None else max(k, s0)
+            hline(tr["tgt"], "#69f0ae", "TARGET", ls="--", lw=1.6, x0=x0)
+            hline(tr["entry"], "#2196f3", "ENTRY", lw=1.6, x0=x0)
+            hline(tr["sl"], "#ff1744", "SL", ls="--", lw=1.6, x0=x0)
         if k is None or k < s0:
             continue
         up = tr["side"] == "CE"
@@ -979,7 +1030,7 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     ax.legend(loc="upper left", fontsize=8, facecolor=bg, edgecolor=grid, labelcolor=fg)
     plain = lambda x: "".join(ch for ch in x if ord(ch) < 0x2190).strip()
     ar = lambda v: "+" if v > 0 else "-" if v < 0 else "0"
-    ax.set_title(f"{title}   {a['price']:,.2f}   {plain(a['reg_txt'])}   BIAS {a['score']:+d}/10   PCR {fmt(a['pcr'])}\n"
+    ax.set_title(f"{title}   {a['price']:,.2f}   {plain(a['reg_txt'])}   BIAS {a['score']:+d}/{CFG['BIAS_MAX']}   PCR {fmt(a['pcr'])}\n"
                  f"4-CHECK: Trendline {ar(a['s_tl'])}  VWAP {ar(a['s']['vwap'])}  EMA {ar(a['s']['ema'])}  "
                  f"Prev close {ar(a['s']['prev'])}  = {a['trend4']:+d}/4", color=fg, fontsize=10, loc="left")
     ax2.plot(xs, [a["rsi"][k] for k in xs], color="#7e57c2", lw=1.2)
@@ -998,10 +1049,54 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     return out.getvalue()
 
 
+# ============================================================ pause: stops new BUY calls only
+PAUSE_LOCK = threading.Lock()
+
+
+def pause_path():
+    return os.path.join(CFG["DATA_DIR"], "pause.json")
+
+
+def paused():
+    """True while new BUY calls are paused. Survives restarts. Exits, SL and targets keep working."""
+    try:
+        with open(pause_path(), encoding="utf-8") as f:
+            return bool(json.load(f).get("on"))
+    except (OSError, ValueError):
+        return False
+
+
+def set_pause(on, who):
+    with PAUSE_LOCK:
+        if paused() == on:
+            return False
+        tmp = pause_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")}, f)
+        os.replace(tmp, pause_path())
+    log.info("new BUY calls %s by %s", "paused" if on else "started", who)
+    tg_text("⏸ <b>New BUY calls PAUSED</b>\nOpen trades still get their SL, target and exit alerts. Updates continue."
+            if on else "▶️ <b>New BUY calls STARTED again</b>")
+    return True
+
+
 # ============================================================ Telegram
 def chat_ids():
     """TELEGRAM_CHAT_ID can hold several IDs separated by commas (people or groups)."""
     return [x.strip() for x in str(CFG["TELEGRAM_CHAT_ID"]).split(",") if x.strip()]
+
+
+def tg_parts(text, limit=3900):
+    """Split a long message between lines: Telegram rejects text over 4096 characters or with a cut HTML tag."""
+    parts, cur = [], ""
+    for line in text.split("\n"):
+        line = line[:limit]
+        if cur and len(cur) + 1 + len(line) > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    return parts + [cur] if cur else parts
 
 
 def tg_text(text, chat=None):
@@ -1010,12 +1105,15 @@ def tg_text(text, chat=None):
     for cid in ([chat] if chat else chat_ids()):
         if not tok:
             return
-        try:
-            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                          data={"chat_id": cid, "text": text[:4000], "parse_mode": "HTML",
-                                "disable_web_page_preview": "true"}, timeout=15)
-        except requests.RequestException as e:
-            log.error("Telegram %s: %s", cid, e)
+        for part in tg_parts(text):
+            try:
+                r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                                  data={"chat_id": cid, "text": part, "parse_mode": "HTML",
+                                        "disable_web_page_preview": "true"}, timeout=15)
+                if not r.ok:                             # don't log the URL: it contains the bot token
+                    log.error("Telegram %s: HTTP %s %s", cid, r.status_code, r.text[:200])
+            except requests.RequestException as e:
+                log.error("Telegram %s: %s", cid, type(e).__name__)
 
 
 def tg_photo(png, caption, chat=None):
@@ -1063,6 +1161,7 @@ ARW = lambda v: "▲" if v > 0 else "▼" if v < 0 else "•"
 BOTS = {}
 PAPER = None               # simulated account (None = off)
 STOCKS = None              # long-term stock screener (None = off)
+OPTIONS = None             # stock option ideas, paper test (None = off)
 
 
 class Paper:
@@ -1238,6 +1337,7 @@ class Paper:
             spot = b and (b.spot or (b.a or {}).get("price"))
             if spot:
                 x["pnl"], _, x["mode"] = self.value(x, spot, self.ltp(b, x["strike"], x["side"], x["expiry"]))
+            x["selling"] = bool(b and b.trade and b.sell_req is not None and b.sell_req == b.trade["t"])
         for y in rows:                               # "Retest (7,846)" and "Retest (7,900)" are one setup
             y["setup"] = y["why"].split(" (")[0]
 
@@ -1301,6 +1401,7 @@ class Bot:
         self.tl_marks = []
         self.pcr, self.chain, self.expiry, self.spot = None, {}, None, None
         self.chain_t = 0           # when the option chain was last updated
+        self.sell_req = None       # entry time of the trade the user asked to sell (done at the next price)
         self.paper = None          # simulated account, shared by all bots
         self.cur = None
         self.lock = threading.Lock()
@@ -1358,10 +1459,10 @@ class Bot:
             else:
                 events.append(f"⚠️ <b>{self.name}: RESISTANCE TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(a['rv'])})\nPE side weak - watch for CE on retest")
 
-        # entries
+        # entries (none while paused)
         day_ok = CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]
         in_or = a["inor"] and not self.demo
-        for side in ("CE", "PE"):
+        for side in () if paused() else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
             setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or
             if not setup or not enter:
@@ -1409,7 +1510,7 @@ class Bot:
             f"Setup: {tr['why']}",
             f"SL (spot): <b>{tr['sl']:,.2f}</b>   Target (spot): <b>{tr['tgt']:,.2f}</b>   R:R 1:{CFG['RR']:g}",
             f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
-            f"BIAS {a['score']:+d}/10   4-check {a['trend4']:+d}/4   PCR {fmt(a['pcr'])}",
+            f"BIAS {a['score']:+d}/{CFG['BIAS_MAX']}   4-check {a['trend4']:+d}/4   PCR {fmt(a['pcr'])}",
             f"MARKET: {a['reg_txt']}  ({a['reg_det_plain']})",
             f"PDH (Previous Day High) {fmt(a['pdh'], 0)} | PDL (Previous Day Low) {fmt(a['pdl'], 0)}",
             f"Support {fmt(a['sup'], 0)} | Resistance {fmt(a['res'], 0)} | Psy (Psychological levels) {a['psy_below']:,.0f}/{a['psy_above']:,.0f}",
@@ -1438,7 +1539,17 @@ class Bot:
         """SL / target check on every price (lo/hi = candle range in demo, op = its open for gaps)."""
         tr = self.trade
         if not tr:
+            self.sell_req = None
             return
+        if self.sell_req is not None:
+            # only the trade the user chose: never a newer one opened since
+            if self.sell_req == tr["t"]:
+                self.sell_req = None
+                msg = self.close_trade(lo if hi is None else (op if op is not None else lo), "Sold manually", t, live=live)
+                if not self.demo:
+                    tg_text(msg)
+                return
+            self.sell_req = None
         gap = lo if hi is None else op               # price actually seen when a stop is jumped over
         sl_fill = tr["sl"] if gap is None else min(tr["sl"], gap) if tr["side"] == "CE" else max(tr["sl"], gap)
         hi = lo if hi is None else hi
@@ -1472,6 +1583,9 @@ class Bot:
         elif tr:
             st, msg = 3, "IN TRADE - DON'T ADD MORE"
             why = f"Follow your plan  |  SL {fmt(tr['sl'])}  |  Target {fmt(tr['tgt'])}"
+        elif paused():
+            st, msg = 1, "CALLS PAUSED"
+            why = "New BUY calls are paused. Press Start on the dashboard or send /resume"
         else:
             st, msg = 0, "DON'T ENTER NOW"
             ef, lt = self.sess["entry_from"], self.sess["late"]
@@ -1492,7 +1606,7 @@ class Bot:
             elif b != 0 and not a["adx_ok"]:
                 why = f"Choppy / sideways market (ADX {a['adx']:.0f} < {CFG['ADX_MIN']}) - signals fail here"
             elif b == 0:
-                why = f"No clear direction (score {a['score']:+d}/10) - need +{CFG['BIAS_THR']} or -{CFG['BIAS_THR']}"
+                why = f"No clear direction (score {a['score']:+d}/{CFG['BIAS_MAX']}) - need +{CFG['BIAS_THR']} or -{CFG['BIAS_THR']}"
             elif (b == 1 and a["trend4"] < 3) or (b == -1 and a["trend4"] > -3):
                 why = (f"4-check (Trendline, VWAP, EMA 9/21, Prev close) is {a['trend4']:+d}/4 - need "
                        f"{'+3' if b == 1 else '-3'} to agree with the {'CE' if b == 1 else 'PE'} bias")
@@ -1508,7 +1622,7 @@ class Bot:
         return st, msg, why
 
     def four_text(self, a, with_pcr=True, plain=False):
-        p = a["s"]["pcr"]
+        p = a["info"]["pcr"]
         pcr_txt = ("neutral" if p == 0 else ("bullish" if p == 1 else "bearish") if a["sug4"] == 0
                    else "AGREES" if p == a["sug4"] else "DISAGREES - be careful")
         side = "BUY CE side" if a["sug4"] == 1 else "BUY PE side" if a["sug4"] == -1 else "MIXED - no trade"
@@ -1524,8 +1638,8 @@ class Bot:
         lines = [f"📊 <b>{self.name} {self.spot or a['price']:,.2f}</b>  ({fmt(a['chg'])}%)   ⏰ {now_ist():%H:%M}",
                  f"{icon} <b>{msg}</b>", why,
                  f"MARKET: <b>{a['reg_txt']}</b>  ({a['reg_det_plain']})",
-                 f"BIAS: <b>{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}</b> ({a['score']:+d}/10, need {CFG['BIAS_THR']})",
-                 f"PCR: <b>{fmt(a['pcr'])}</b> " + ("bullish" if a["s"]["pcr"] > 0 else "bearish" if a["s"]["pcr"] < 0 else "neutral"),
+                 f"BIAS: <b>{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}</b> ({a['score']:+d}/{CFG['BIAS_MAX']}, need {CFG['BIAS_THR']})",
+                 f"PCR: <b>{fmt(a['pcr'])}</b> " + ("bullish" if a["info"]["pcr"] > 0 else "bearish" if a["info"]["pcr"] < 0 else "neutral") + " (info only)",
                  f"Resistance <b>{fmt(a['res'], 0)}</b> | Support <b>{fmt(a['sup'], 0)}</b>",
                  f"Psy (Psychological levels) {a['psy_below']:,.0f} / {a['psy_above']:,.0f}   (nearest {a['near_psy']:,.0f})",
                  f"PDH (Previous Day High) {fmt(a['pdh'], 0)} | PDL (Previous Day Low) {fmt(a['pdl'], 0)} | "
@@ -1595,6 +1709,7 @@ class Bot:
              "candles": [{"time": ts(c["t"]), "open": round(c["o"], 2), "high": round(c["h"], 2),
                           "low": round(c["l"], 2), "close": round(c["c"], 2)} for c in bars],
              "vwap": ser(S["vw"], gap_day=tf != 60), "ema9": ser(S["e9"]), "ema21": ser(S["e21"]),
+             "bbu": ser(S["bbu"]), "bbm": ser(S["bbm"]), "bbl": ser(S["bbl"]),
              "rsi": ser(S["rsi"]), "pdc": ser(S["pdc"]), "pdh": ser(S["pdh"]), "pdl": ser(S["pdl"]),
              "st": ser([None if S["st"][j] is None else (bars[j]["l"] if S["st"][j] > 0 else bars[j]["h"]) for j in range(len(bars))])}
         self.vcache[k] = d
@@ -1670,7 +1785,11 @@ class Bot:
                 "table": self.table_rows(a), "scanner": self.scanner_table(self.a)}
 
     def table_rows(self, a):
-        b, s, tr = a["bias"], a["s"], self.trade
+        b, s, info, tr = a["bias"], a["s"], a["info"], self.trade
+        mc, bb = info["macd_cross"], info["bb"]
+        macd_txt = ("-" if mc is None else f"Crossed {'up' if mc[0] > 0 else 'down'} "
+                    + ("now" if mc[1] == 0 else f"{mc[1]} candle{'s' if mc[1] > 1 else ''} ago")) + \
+            (", bullish" if info["macd"] > 0 else ", bearish" if info["macd"] < 0 else ", fading")
         col = lambda v: "up" if v > 0 else "dn" if v < 0 else "nt"
         vw = a["vw"][-1]
         cur_risk = a["risk_pe"] if b == -1 else a["risk_ce"]
@@ -1684,17 +1803,22 @@ class Bot:
         tl_txt = (("Sup " + fmt(sv) + (" BROKEN" if a["stl"]["broken"] else "")) if sv else "Sup -") + "  |  " + \
                  (("Res " + fmt(rv) + (" BROKEN" if a["rtl"]["broken"] else "")) if rv else "Res -")
         left = [
-            ["BIAS", f"{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}  ({a['score']:+d}/10, need {CFG['BIAS_THR']})", col(b)],
+            ["BIAS", f"{'BUY CE SIDE' if b == 1 else 'BUY PE SIDE' if b == -1 else 'NO TRADE - WAIT'}  ({a['score']:+d}/{CFG['BIAS_MAX']}, need {CFG['BIAS_THR']})", col(b)],
             ["vs Prev close", f"{fmt(a['pdc'])}  {fmt(a['chg'])}%", col(a["chg"] or 0)],
             ["VWAP", f"{fmt(vw)}  {'Above' if a['price'] > vw else 'Below'}", col(s["vwap"])],
-            ["PCR", f"{fmt(a['pcr'])}  {'Bullish' if s['pcr'] > 0 else 'Bearish' if s['pcr'] < 0 else 'Neutral'}", col(s["pcr"])],
             ["EMA 9/21", "Uptrend" if s["ema"] > 0 else "Downtrend", col(s["ema"])],
             ["Opening range", "Forming..." if a["orh"] is None or a["inor"] else f"{fmt(a['orl'])} - {fmt(a['orh'])}", col(s["or"])],
-            ["Supertrend", "Up" if s["st"] > 0 else "Down", col(s["st"])],
             ["RSI 14", f"{fmt(a['rsi'][-1], 0)}  {'Bullish' if s['rsi'] > 0 else 'Bearish' if s['rsi'] < 0 else 'Neutral'}", col(s["rsi"])],
-            ["MACD hist", "Rising +" if s["macd"] > 0 else "Falling -" if s["macd"] < 0 else "Mixed", col(s["macd"])],
-            ["DMI +DI/-DI", "Buyers strong" if s["dmi"] > 0 else "Sellers strong" if s["dmi"] < 0 else "No trend (ADX low)", col(s["dmi"])],
             ["15-min trend", "Up" if s["htf"] > 0 else "Down" if s["htf"] < 0 else "-", col(s["htf"])],
+            [f"Bollinger {CFG['BB_LEN']}, {CFG['BB_MULT']:g} (info only)", "-" if bb[0] is None else f"{fmt(bb[0])} - {fmt(bb[2])}  " +
+             ("Above upper band" if a["price"] > bb[2] else "Below lower band" if a["price"] < bb[0] else "Inside"),
+             "nt" if bb[0] is not None and not bb[0] <= a["price"] <= bb[2] else "w"],
+            ["PCR (info only)", "-" if a["pcr"] is None else
+             f"{fmt(a['pcr'])}  {'Bullish' if info['pcr'] > 0 else 'Bearish' if info['pcr'] < 0 else 'Neutral'}", col(info["pcr"])],
+            ["MACD hist (info only)", macd_txt, col(info["macd"])],
+            ["+DI/-DI (info only)", f"{info['pdi']:.0f} / {info['mdi']:.0f}  " +
+             ("Buyers strong" if info["dmi"] > 0 else "Sellers strong" if info["dmi"] < 0 else
+              "Equal" if a["adx"] >= CFG["ADX_MIN"] else f"No trend (ADX below {CFG['ADX_MIN']})"), col(info["dmi"])],
             ["ADX / losses today", f"{a['adx']:.0f} {'trending' if a['adx_ok'] else 'choppy'}  |  {self.losses} / {CFG['MAX_LOSSES_DAY']}",
              "up" if a["adx_ok"] and day_ok else "or"],
             ["Trendlines", tl_txt, col(a["s_tl"])],
@@ -1734,7 +1858,7 @@ class Bot:
             sig = ("CE candidate" if last["side"] == "CE" else "PE candidate") if last else "-"
             early = t < bot.sess["entry_from"] and t >= bot.sess["open"] and not self.demo
             rows.append([name, fmt(bot.spot or ba["price"]), ba["chg"],
-                         f"{ba['score']:+d}/10", ba["bias"],
+                         f"{ba['score']:+d}/{CFG['BIAS_MAX']}", ba["bias"],
                          "Before entry time - no entry" if early else sig + (f"  ({ago} bars ago)" if last else "")])
         for name, r in SCAN_ROWS:
             if r is None:
@@ -1742,7 +1866,7 @@ class Bot:
                 continue
             sg = ("CE candidate" if r["last"] == 1 else "PE candidate" if r["last"] == -1 else "-")
             early = SESS_EQ["open"] <= t < SESS_EQ["entry_from"] and not self.demo
-            rows.append([name, fmt(r["price"]), r["chg"], f"{r['score']:+d}/8", r["bias"],
+            rows.append([name, fmt(r["price"]), r["chg"], f"{r['score']:+d}/{CFG['BIAS_MAX']}", r["bias"],
                          "Before 10 AM - no entry" if early else sg + (f"  ({r['ago']} bars ago)" if r["ago"] is not None else "")])
         return rows
 
@@ -1771,7 +1895,7 @@ class Bot:
 
     def expiry_check(self, a, w):
         """Expiry-day momentum alert: break of the day's high/low with trend + cheap OTM strike."""
-        if not CFG["EXPIRY_ALERTS"]:
+        if not CFG["EXPIRY_ALERTS"] or paused():
             return None
         c, p = w[-1], w[-2]
         d, t = c["t"].date(), c["t"].time()
@@ -1949,8 +2073,54 @@ def fetch_news(kind, limit=6):
     return items
 
 
-def news_mood(items, kind):
-    up, dn = MOOD_WORDS[kind]
+STOCK_MOOD = (MOOD_WORDS["market"][0] | {"wins", "bags", "order win", "new order", "record profit", "profit rises",
+                                         "profit jumps", "beats estimates", "outperform", "buyback", "bonus issue"},
+              MOOD_WORDS["market"][1] | {"fraud", "raid", "raids", "probe", "penalty", "fined", "default", "resigns",
+                                         "resignation", "misses estimates", "underperform", "block deal", "stake sale",
+                                         "profit falls", "ban", "banned", "lawsuit", "pledge"})
+
+
+def stock_news(nse, sym, company):
+    """(mood score, headlines) for one company over 3 days. Raises when the news can't be loaded."""
+    name = re.sub(r"\b(ltd|limited)\b\.?", "", company, flags=re.I).strip(" .")
+    first = re.findall(r"[a-z0-9&]+", name.lower())[:2]
+    r = requests.get("https://news.google.com/rss/search", timeout=15,
+                     params={"hl": "en-IN", "gl": "IN", "ceid": "IN:en", "q": f'"{name}" share when:3d'},
+                     headers={"User-Agent": NSE.HEADERS["User-Agent"]})
+    r.raise_for_status()
+    cutoff, items, seen = now_ist() - dt.timedelta(days=3), [], set()
+    for it in ET.fromstring(r.content).iter("item"):
+        title = html.unescape((it.findtext("title") or "").strip())
+        src = (it.findtext("source") or "").strip()
+        try:
+            t = parsedate_to_datetime(it.findtext("pubDate")).astimezone(IST).replace(tzinfo=None)
+        except Exception:  # noqa
+            continue                                   # no date: could be old news
+        text = title.rsplit(" - ", 1)[0] if src and title.endswith(" - " + src) else title
+        words = set(re.findall(r"[a-z0-9&]+", text.lower()))
+        key = re.sub(r"[^a-z0-9]", "", text.lower())[:60]
+        if t < cutoff or key in seen or not (all(w in words for w in first) or sym.lower() in words):
+            continue
+        seen.add(key)
+        items.append({"title": text, "src": src, "t": t})
+    items = sorted(items, key=lambda x: x["t"], reverse=True)[:8]
+    score, _ = news_mood(items, words=STOCK_MOOD)
+    # headlines that moved the score come first
+    lines = [f"{x['title']} ({x['src']}, {x['t']:%d %b})" for x in sorted(items, key=lambda x: -abs(x["mood"]))]
+    filings = nse.get("/api/corporate-announcements", {"index": "equities", "symbol": sym}) if nse else None
+    for f in (filings if isinstance(filings, list) else [])[:20]:
+        try:
+            t = dt.datetime.strptime(f["an_dt"], "%d-%b-%Y %H:%M:%S")
+        except (KeyError, ValueError, TypeError):
+            continue
+        if t >= cutoff and f.get("desc"):
+            lines.insert(1, f"NSE filing: {f['desc']} ({t:%d %b})")
+            break
+    return score, lines
+
+
+def news_mood(items, kind=None, words=None):
+    up, dn = words or MOOD_WORDS[kind]
     score = 0
     for it in items:
         t = " " + re.sub(r"[^a-z0-9+\- ]", " ", it["title"].lower()) + " "
@@ -1984,7 +2154,7 @@ def side_hint(bot, mood):
         elif (side == "CE" and mood >= 2) or (side == "PE" and mood <= -2):
             side_txt += "  ✅ news agrees"
     return (f"<b>{bot.name}</b> {price:,.2f} ({fmt(a['chg'])}%)  {a['reg_txt']}\n"
-            f"   Bias {a['score']:+d}/10 → {side_txt}\n   Now: {['⛔', '⏳', '✅', '📌'][st]} {msg}")
+            f"   Bias {a['score']:+d}/{CFG['BIAS_MAX']} → {side_txt}\n   Now: {['⛔', '⏳', '✅', '📌'][st]} {msg}")
 
 
 def news_message():
@@ -2008,7 +2178,7 @@ def news_message():
             lines.append(f"{dot} <a href=\"{html.escape(it['link'], quote=True)}\">{html.escape(it['title'])}</a>"
                          f" <i>({html.escape(it['src'])}, {it['t']:%H:%M})</i>")
     lines.append("")
-    lines.append("<i>Side = indicators (bias /10). News mood = headline keywords, rough. "
+    lines.append(f"<i>Side = indicators (bias /{CFG['BIAS_MAX']}). News mood = headline keywords, rough. "
                  "Enter only on a BUY alert, with a stop-loss. Not advice.</i>")
     return "\n".join(lines)
 
@@ -2035,9 +2205,12 @@ HELP = ("🤖 <b>Commands</b>\n"
         "/news - headlines + which side (CE / PE) fits now\n"
         "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
         "/paper - paper trading results\n"
+        "/pause - stop new BUY calls (owner only); /resume - start them again\n"
         "/stocks - NIFTY 200 long-term chart setups\n"
         "/defence - all defence stocks\n"
-        "/stock HAL - one stock with its daily chart\n"
+        "/stock HAL or /stock tata motors - any NSE share with its daily chart\n"
+        "/options - stock option ideas (paper test)\n"
+        "/optresults - results of those ideas so far\n"
         "/id - show this chat's ID\n"
         "/help - this list")
 
@@ -2051,7 +2224,7 @@ def summary_message():
         st, msg, _ = b.guide(b.a)
         bias = "CE side" if b.a["bias"] == 1 else "PE side" if b.a["bias"] == -1 else "no side"
         lines.append(f"<b>{b.name}</b> {b.spot or b.a['price']:,.2f} ({fmt(b.a['chg'])}%)  {b.a['reg_txt']}  "
-                     f"| {bias} ({b.a['score']:+d}/10) | {['⛔', '⏳', '✅', '📌'][st]} {msg}")
+                     f"| {bias} ({b.a['score']:+d}/{CFG['BIAS_MAX']}) | {['⛔', '⏳', '✅', '📌'][st]} {msg}")
     return "\n".join(lines)
 
 
@@ -2063,11 +2236,19 @@ def stock_command(cmd, text, chat=None):
     elif cmd in ("defence", "defense"):
         tg_text(STOCKS.defence_msg(), chat)
     else:
-        arg = text.strip().split()[1:]
-        if not arg:
-            tg_text("Type the NSE symbol too, e.g. /stock HAL", chat)
+        q = " ".join(text.strip().split()[1:])
+        if not q:
+            tg_text("Type a symbol or company name too, e.g. /stock HAL or /stock tata motors", chat)
             return
-        sym = arg[0].upper().replace(".NS", "")
+        sym = q.upper().removesuffix(".NS")
+        if sym not in STOCKS.all_names():
+            found = STOCKS.search(q, 10)
+            if len(found) != 1:
+                tg_text(f"Several shares match {html.escape(q[:60])}:\n" + "\n".join(
+                    f"<code>/stock {html.escape(s)}</code>  {html.escape(n)}" for s, n in found) if found else
+                    f"No NSE share found for {html.escape(q[:60])}.", chat)
+                return
+            sym = found[0][0]
         png = None
         try:
             png = STOCKS.chart(sym)
@@ -2087,6 +2268,15 @@ def handle_command(text, chat=None):
         tg_text(summary_message(), chat)
     elif cmd in ("stocks", "defence", "defense", "stock"):
         stock_command(cmd, text, chat)
+    elif cmd in ("options", "optresults"):
+        tg_text("Stock option ideas are off (OPT_SCAN=0)." if not OPTIONS else
+                OPTIONS.message() if cmd == "options" else OPTIONS.results_message(), chat)
+    elif cmd in ("pause", "resume"):
+        ids = chat_ids()
+        if chat is not None and (not ids or str(chat) != ids[0]):
+            tg_text("Only the owner can pause or start calls, from their private chat with the bot.", chat)
+        elif not set_pause(cmd == "pause", "Telegram"):
+            tg_text("New BUY calls are already " + ("paused." if cmd == "pause" else "running."), chat)
     elif cmd == "paper":
         tg_text(PAPER.message() if PAPER else "Paper trading is off (PAPER=0).", chat)
     elif sym in BOTS:
@@ -2136,6 +2326,16 @@ def command_loop():
 
 # ============================================================ live data feed (all indices)
 SCAN_ROWS = []
+
+
+def company_names():
+    return STOCKS.all_names() if STOCKS else stock_scan.load_all(os.path.join(CFG["DATA_DIR"], "all_stocks_cache.json"))[0]
+
+
+def make_options():
+    """The scanner has its own NSE session: requests sessions aren't safe to share between threads."""
+    return stock_options.OptionScanner(CFG["DATA_DIR"], pe=CFG["OPT_PE"], max_risk=CFG["OPT_MAX_RISK"],
+                                       vol_min=CFG["OPT_VOLUME"], top=CFG["OPT_TOP"])
 
 
 class Feed:
@@ -2245,8 +2445,11 @@ class Feed:
         if CFG["NEWS_MINUTES"] > 0:
             threading.Thread(target=news_loop, daemon=True).start()
         if STOCKS:
-            threading.Thread(target=STOCKS.loop, args=(tg_text, dt.time(*map(int, CFG["STOCK_SCAN_TIME"].split(":"))), now_ist),
+            threading.Thread(target=STOCKS.loop, kwargs={"paused": paused}, args=(tg_text, dt.time(*map(int, CFG["STOCK_SCAN_TIME"].split(":"))), now_ist),
                              daemon=True).start()
+        if OPTIONS:
+            threading.Thread(target=OPTIONS.loop, daemon=True, kwargs={"paused": paused}, args=(
+                tg_text, dt.time(*map(int, CFG["OPT_SCAN_TIME"].split(":"))), now_ist, company_names)).start()
         if CFG["TG_COMMANDS"]:
             threading.Thread(target=command_loop, daemon=True).start()
         eq = {k: b for k, b in self.bots.items() if b.sess is SESS_EQ}
@@ -2385,6 +2588,7 @@ def start_web():
         d = pick().state_json(tf_arg())
         d["symbols"] = list(BOTS)
         d["paper"] = PAPER.view() if PAPER else None
+        d["paused"] = paused()
         return send(d)
 
     @app.route("/api/full")
@@ -2399,6 +2603,97 @@ def start_web():
             return redirect("/login")
         return Response(PAPER.csv_text() if PAPER else "", mimetype="text/csv",
                         headers={"Content-Disposition": "attachment; filename=paper_trades.csv"})
+
+    def button_body():
+        """JSON body of a dashboard button, or None. Another website can't press these buttons for you:
+        same site only, and a JSON body (a plain form post from elsewhere can't send one)."""
+        origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
+        same = origin.split("://", 1)[-1].split("/", 1)[0] == request.host
+        body = request.get_json(silent=True)
+        return body if same and isinstance(body, dict) else None
+
+    @app.route("/api/pause", methods=["POST"])
+    def pause_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        if not body or not isinstance(body.get("on"), bool):
+            return jsonify({"error": "bad request"}), 400
+        set_pause(body["on"], "dashboard")
+        return jsonify({"paused": paused()})
+
+    @app.route("/api/paper/sell", methods=["POST"])
+    def paper_sell():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        b = BOTS.get(str((body or {}).get("sym", "")))
+        if not body or not b:
+            return jsonify({"error": "bad request"}), 400
+        tr = b.trade
+        if not tr:
+            return jsonify({"error": "This trade is already closed."}), 409
+        b.sell_req = tr["t"]
+        return jsonify({"ok": True, "msg": f"{b.name}: selling at the next price."})
+
+    @app.route("/api/options/close", methods=["POST"])
+    def options_close():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        if not body or not OPTIONS or not isinstance(body.get("id"), str):
+            return jsonify({"error": "bad request"}), 400
+        try:
+            msg = OPTIONS.manual(body["id"], lambda sym: stock_scan.live_price(sym + ".NS"))
+        except Exception as e:  # noqa
+            log.warning("option close: %s", e)
+            return jsonify({"error": "Couldn't get the stock price. Try again in a minute."}), 502
+        if not msg:
+            return jsonify({"error": "This idea is already closed."}), 409
+        tg_text(msg)
+        return jsonify({"ok": True, "msg": re.sub("<[^>]+>", "", msg)})
+
+    @app.route("/api/options")
+    def options_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        return send(OPTIONS.view() if OPTIONS else {"on": False})
+
+    @app.route("/api/stocks")
+    def stocks_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        return send(dict(STOCKS.table(), on=True) if STOCKS else {"on": False})
+
+    @app.route("/api/stocks/search")
+    def stocks_search():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        found = STOCKS.search(request.args.get("q", "")) if STOCKS else []
+        return send({"found": [{"sym": s, "name": n} for s, n in found]})
+
+    @app.route("/api/stock")
+    def stock_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        sym = request.args.get("sym", "").upper()
+        try:
+            r = STOCKS.info(sym) if STOCKS else None
+        except Exception as e:  # noqa
+            log.warning("stock %s: %s", sym, e)
+            return jsonify({"error": "Couldn't load prices. Try again in a few minutes."}), 502
+        return send(STOCKS.public(sym, r)) if r else (jsonify({"error": "No NSE share found."}), 404)
+
+    @app.route("/stock.png")
+    def stock_png():
+        if not ok():
+            return redirect("/login")
+        try:
+            data = STOCKS.chart(request.args.get("sym", "").upper()) if STOCKS else None
+        except Exception as e:  # noqa
+            log.warning("stock chart: %s", e)
+            return Response(status=502)
+        return Response(data, mimetype="image/png") if data else Response(status=404)
 
     @app.route("/chart.png")
     def png():
@@ -2425,6 +2720,10 @@ if __name__ == "__main__":
         b = BOTS["NIFTY"]
         tg_photo(b.png, "✅ <b>Test from NIFTY bot</b> (fake data)\n" + b.status_msg())
     elif "--demo" in sys.argv:
+        if CFG["OPT_SCAN"]:
+            OPTIONS = make_options()
+        if CFG["STOCK_SCAN"]:                        # last saved scan and live search, no new scan
+            STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
         run_demo_all()
         with open(os.path.join(CFG["DATA_DIR"], "chart.png"), "wb") as f:
             f.write(BOTS["NIFTY"].png)
@@ -2440,6 +2739,10 @@ if __name__ == "__main__":
             PAPER = Paper(os.path.join(CFG["DATA_DIR"], "paper.json"))
         if CFG["STOCK_SCAN"]:
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
+        if CFG["OPT_SCAN"]:
+            OPTIONS = make_options()
+            OPTIONS.nse = NSE()
+            OPTIONS.news = lambda sym, name: stock_news(OPTIONS.nse, sym, name)
         for nm in CFG["SYMBOLS"]:
             if nm in INSTRUMENTS:
                 BOTS[nm] = Bot(nm)

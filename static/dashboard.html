@@ -67,6 +67,39 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 .card .r+.r,.card .r+div{margin-top:3px;color:var(--mu);font-size:12px}
 .card div{overflow-wrap:anywhere}
 .tag{font-size:10px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--mu);font-weight:400}
+/* stock search */
+#stocks{padding:12px;border-top:1px solid var(--line)}
+#stocks h3{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
+.flt{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:8px 0;align-items:end}
+.flt label{display:block;color:var(--mu);font-size:12px;min-width:0}
+.flt .q{grid-column:1/-1}
+.flt input[type=search],.flt select{display:block;width:100%;min-height:42px;margin-top:3px;padding:8px 10px;border-radius:6px;border:1px solid #3a4150;background:#171b23;color:#fff;font:16px system-ui,sans-serif}
+.flt .chk{display:flex;align-items:center;gap:8px;min-height:42px;font-size:14px;color:var(--fg);cursor:pointer}
+.flt .chk input{width:20px;height:20px}
+.flt .btn,.more{background:#1c2130;min-height:42px}
+#odet{border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:0 10px}
+#odet summary{padding:12px 0;min-height:44px;cursor:pointer;color:#fff;font-weight:600}
+#odet summary span{font-weight:400}
+#ores{padding-bottom:10px}
+.warn{border-left:3px solid var(--or);padding:6px 10px;margin:0 0 8px;background:rgba(255,152,0,.08)}
+button.card{display:block;width:100%;text-align:left;color:inherit;font:inherit;cursor:pointer}
+button.card:hover{border-color:#2962ff}
+:is(#stocks,#sdlg,#nav) :is(button,input,select,a):focus-visible{outline:2px solid #82b1ff;outline-offset:1px}
+#sdlg{width:min(960px,calc(100vw - 16px));max-width:none;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);padding:12px;border:1px solid #3a4150;border-radius:10px;background:#131722;color:var(--fg);overflow:auto}
+#sdlg::backdrop{background:rgba(0,0,0,.65)}
+#sdlg .top{display:flex;align-items:flex-start;gap:10px;margin-bottom:8px}
+#sdlg .top>div{flex:1;min-width:0;overflow-wrap:anywhere}
+#sdlg .top b{font-size:17px;color:#fff}
+#sdx{background:#1c2130;width:44px;height:44px;padding:0;font-size:22px;line-height:1;flex:0 0 auto}
+#bPause{font-weight:600}
+.act{display:flex;justify-content:flex-end;margin-top:6px}
+.act .btn{background:#b71c1c;color:#fff;min-height:40px;font-weight:600}
+.act .btn.gray{background:#37474f}
+.act .btn:disabled{background:#37474f;opacity:.8;cursor:default}
+#bPause.run{background:#00a152;color:#fff}
+#bPause.stop{background:#e65100;color:#fff}
+#sdlg img{display:block;width:100%;height:auto;margin-top:10px;border-radius:6px}
+#sdlg p{margin:8px 0;overflow-wrap:anywhere}
 #nav{display:none}
 /* phone (also phone held sideways): one screen per tab, tabs at the bottom */
 @media (max-width:900px),(max-height:500px){
@@ -77,7 +110,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
   #syms .btn{flex:1 0 auto}
   .btn{min-height:40px;padding:8px 9px}
   body:not([data-tab=chart]) :is(#tfs,#gLay,#gFit,.ohlc){display:none}
-  .sym,.sp,#bBan,#bInfo,#bScan,#bPaper{display:none}
+  .sym,.sp,#bBan,#bInfo,#bScan,#bPaper,#bStocks{display:none}
   #chg{font-size:15px;width:calc(100% - 70px)}
   header a{order:0!important;margin-left:auto}
   .ohlc{order:9;width:100%;font-size:12px}
@@ -96,12 +129,12 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper{display:none}
+  #wrap>*,#paper,#stocks{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=stocks] #stocks{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
-  #nav button{flex:1;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
+  #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
   #nav button.on{color:#fff;border-top-color:#2962ff;background:#1c2130}
 }
 @media (max-height:500px){       /* phone held sideways: one-line header, short banner, chart gets the room */
@@ -129,10 +162,10 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
     <button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
   </div>
   <div class="grp" id="gLay">
-    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bPaper">Paper</button><button class="btn" id="bLay">Layers ▾</button>
+    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bStocks">Stocks</button><button class="btn" id="bPaper">Paper</button><button class="btn" id="bLay">Layers ▾</button>
   </div>
   <div class="grp" id="gFit"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
-  <span class="sp"></span><span class="mu" id="upd"></span><a href="/logout">Logout</a>
+  <span class="sp"></span><button class="btn" id="bPause" hidden></button><span class="mu" id="upd"></span><a href="/logout">Logout</a>
 </header>
 <div id="layers"></div>
 <div id="wrap">
@@ -142,8 +175,25 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
   <div id="info"></div>
   <div id="scan"></div>
 </div>
+<section id="stocks">
+  <div class="p-head"><b>Stocks</b><span class="mu" id="sinfo">Loading…</span></div>
+  <div class="flt">
+    <label class="q">Search any NSE share<input type="search" id="sq" placeholder="Symbol or company name, e.g. HAL or Tata Motors" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60"></label>
+    <label>Group<select id="sg"><option value="">All scanned</option><option value="n200">NIFTY 200</option><option value="defence">Defence</option></select></label>
+    <label>Pattern<select id="sp"><option value="">Any or none</option></select></label>
+    <label>Trend score<select id="st"><option value="0">Any</option><option value="4">4 or more</option><option value="5">5 or more</option><option value="6">6 only</option></select></label>
+    <label>Sort by<select id="so"><option value="score">Trend score</option><option value="rs">Strength vs NIFTY</option><option value="high">Nearest 52-week high</option><option value="sym">Name A to Z</option></select></label>
+    <label class="chk"><input type="checkbox" id="sf"> Fresh breakouts only</label>
+    <button class="btn" id="sreset">Clear filters</button>
+  </div>
+  <details id="odet"><summary>Stock option ideas: paper test <span class="mu" id="osum"></span></summary><div id="ores"></div></details>
+  <div id="sres" aria-live="polite"></div>
+  <div id="sother"></div>
+  <p class="mu">Chart screen only, not advice. Check results, debt and valuation before investing.</p>
+</section>
 <div id="paper"></div>
-<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">Paper</button></nav>
+<dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
+<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="stocks">Stocks</button><button data-tab="paper">Paper</button></nav>
 <script>
 const $ = id => document.getElementById(id);
 const store = {get(k, d){try{const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v)}catch(e){return d}},
@@ -152,13 +202,13 @@ const f = (x, d = 2) => x == null ? '-' : Number(x).toLocaleString('en-IN', {min
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
 let tf = store.get('tf', 5), sym = store.get('sym', 'NIFTY'), symList = [];
-const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', pd:'Prev day close/high/low', st:'Supertrend', zones:'S/R + BUY zones',
+const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', bb:'Bollinger Bands', pd:'Prev day close/high/low', st:'Supertrend', zones:'S/R + BUY zones',
                 psy:'Psychology levels', tl:'Trendlines', trades:'Trades (entry/SL/target)', rsi:'RSI pane'};
-const lay = Object.assign({vwap:1, ema:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
-const ui = Object.assign({ban:1, info:1, scan:1, paper:1}, store.get('ui', {}));
+const lay = Object.assign({vwap:1, ema:1, bb:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
+const ui = Object.assign({ban:1, info:1, scan:1, stocks:1, paper:1}, store.get('ui', {}));
 const phoneMQ = matchMedia('(max-width:900px),(max-height:500px)'), isPhone = () => phoneMQ.matches;   // same rule as the CSS
 let tab = store.get('tab', 'chart');
-if (!['chart', 'info', 'scan', 'paper'].includes(tab)) tab = 'chart';
+if (!['chart', 'info', 'scan', 'stocks', 'paper'].includes(tab)) tab = 'chart';
 
 const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
   grid:{vertLines:{color:'#1a1f2a'}, horzLines:{color:'#1a1f2a'}}, autoSize:true,
@@ -174,9 +224,11 @@ const s21 = L({color:'rgba(186,104,200,.8)', lineWidth:1});
 const sPdc = L({color:'#9e9e9e', lineWidth:2, lineType:1, title:'PDC'});
 const sPdh = L({color:'rgba(239,83,80,.6)', lineWidth:1, lineType:1});
 const sPdl = L({color:'rgba(102,187,106,.6)', lineWidth:1, lineType:1});
+const sBu = L({color:'rgba(100,181,246,.8)', lineWidth:1, title:'BB'}), sBl = L({color:'rgba(100,181,246,.8)', lineWidth:1});
+const sBm = L({color:'rgba(100,181,246,.5)', lineWidth:1, lineStyle:2});
 const sSt = L({color:'#29b6f6', lineWidth:1, lineStyle:3});
 const sR = rc.addLineSeries({color:'#b388ff', lineWidth:1, priceLineVisible:false, title:'RSI 14'});
-[70, 55, 45, 30].forEach(v => sR.createPriceLine({price:v, color: v == 70 ? '#ef5350' : v == 30 ? '#26a69a' : '#555', lineStyle:2, lineWidth:1, axisLabelVisible:false}));
+[70, 50, 45, 30].forEach(v => sR.createPriceLine({price:v, color: v == 70 ? '#ef5350' : v == 30 ? '#26a69a' : '#555', lineStyle:2, lineWidth:1, axisLabelVisible:false}));
 
 // keep price + RSI panes scrolled together. Range events arrive late, so only the pane being used leads;
 // otherwise the RSI pane sends its old zoom back to the price chart.
@@ -189,13 +241,15 @@ let needFit = false, fullKey = null, nBars = 0, lastBar = null, last = null, pri
 
 function applyLayers(){
   sV.applyOptions({visible:!!lay.vwap}); s9.applyOptions({visible:!!lay.ema}); s21.applyOptions({visible:!!lay.ema});
+  [sBu, sBm, sBl].forEach(s => s.applyOptions({visible:!!lay.bb}));
   [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
   $('rsi').classList.toggle('hide', !lay.rsi);
   const ph = isPhone();                 // on a phone the bottom tabs decide what is shown
-  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['paper', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
+  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
   document.body.dataset.tab = tab;
   document.querySelectorAll('#nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); });
-  $('bPaper').classList.toggle('on', !!ui.paper);
+  $('bPaper').classList.toggle('on', !!ui.paper); $('bStocks').classList.toggle('on', !!ui.stocks);
+  loadStocks(); loadOptions();
   $('bBan').classList.toggle('on', !!ui.ban); $('bInfo').classList.toggle('on', !!ui.info); $('bScan').classList.toggle('on', !!ui.scan);
   document.querySelectorAll('#tfs .btn').forEach(b => b.classList.toggle('on', +b.dataset.tf === tf));
   $('tfl').textContent = tf == 60 ? '1H' : tf; $('syml').textContent = sym;
@@ -210,6 +264,7 @@ $('bLay').onclick = () => { const l = $('layers'); l.style.display = l.style.dis
 $('bBan').onclick = () => { ui.ban ^= 1; store.set('ui', ui); applyLayers(); };
 $('bInfo').onclick = () => { ui.info ^= 1; store.set('ui', ui); applyLayers(); };
 $('bScan').onclick = () => { ui.scan ^= 1; store.set('ui', ui); applyLayers(); };
+$('bStocks').onclick = () => { ui.stocks ^= 1; store.set('ui', ui); applyLayers(); };
 $('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); };
 document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
   tab = b.dataset.tab; store.set('tab', tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
@@ -236,6 +291,7 @@ async function loadFull(){
   if (!d.ready) return false;
   const first = fullKey === null;
   cs.setData(d.candles); sV.setData(d.vwap); s9.setData(d.ema9); s21.setData(d.ema21);
+  sBu.setData(d.bbu); sBm.setData(d.bbm); sBl.setData(d.bbl);
   sPdc.setData(d.pdc); sPdh.setData(d.pdh); sPdl.setData(d.pdl); sSt.setData(d.st); sR.setData(d.rsi);
   nBars = d.candles.length; lastBar = d.candles[nBars - 1]; fullKey = d.key;
   if (first) { needFit = true; fitWhenReady(); }
@@ -329,7 +385,9 @@ function renderPaper(p){
     tile('Profit factor', f(a.pf)) + tile('Max drawdown', '₹' + f(a.dd, 0)) + '</div>';
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
-    `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div></div>`).join('') + '</div>' : none);
+    `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div>` +
+    `<div class="act">${x.selling ? '<button class="btn" disabled>Selling at the next price…</button>'
+      : `<button class="btn" data-sell="${esc(x.sym)}" data-label="${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}">Sell now</button>`}</div></div>`).join('') + '</div>' : none);
   const grp = (title, rows) => rows.length ? `<h3>${title}</h3><div class="cards">` + rows.map(g =>
     `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
     `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>' : '';
@@ -368,7 +426,7 @@ async function tick(force){
       document.querySelectorAll('#syms .btn').forEach(b => b.onclick = () => { sym = b.dataset.s; store.set('sym', sym); fullKey = null; last = null; applyLayers(); tick(true); });
       applyLayers();
     }
-    renderPaper(s.paper);
+    renderPaper(s.paper); showPause(s.paused);
     if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
     if (force || s.key !== fullKey) { if (!(await loadFull())) return; }
     if (s.live && lastBar && s.live.time >= lastBar.time) {
@@ -383,7 +441,207 @@ async function tick(force){
     if (e.message != 'login') { $('err').textContent = 'Connection lost - retrying…'; $('err').style.display = 'block'; }
   } finally { loading = false; }
 }
-applyLayers(); tick(true); setInterval(tick, 3000);
+
+// ---- stocks: filters work on the scanned stocks, the search box also covers every other NSE share
+const SF = ['sg', 'sp', 'st', 'so'], setupName = n => n.split(' (')[0];
+let sData = null, sAt = 0, sBusy = false, sShow = 30, sTimer = 0, sSeq = 0, dSeq = 0, sHit = {q:'', syms:new Set()};
+const tag = t => ` <span class="tag">${t}</span>`;
+
+async function loadStocks(){
+  const open = isPhone() ? tab === 'stocks' : ui.stocks;
+  const wait = sData && sData.on && !sData.rows.length ? 20e3 : 300e3;      // check often while the first scan runs
+  if (!open || sBusy || Date.now() - sAt < wait) return;
+  sBusy = true; sAt = Date.now();
+  try {
+    const d = await getJSON('/api/stocks');
+    sData = d;
+    if (d.on) {
+      const names = [...new Set(d.rows.flatMap(r => r.patterns.map(p => setupName(p.name))))].sort(), old = $('sp').value || store.get('sflt', {}).sp || '';
+      if (old && !names.includes(old)) names.push(old);      // keep the chosen filter even when nothing matches today
+      $('sp').innerHTML = '<option value="">Any or none</option>' + names.map(n => `<option>${esc(n)}</option>`).join('');
+      $('sp').value = old;
+    }
+    renderStocks();
+  } catch (e) {
+    sAt = Date.now() - wait + 15e3;                          // try again in 15 seconds
+    if (!sData) $('sinfo').textContent = "Couldn't load stocks, retrying…";
+  } finally { sBusy = false; }
+}
+
+function renderStocks(){
+  const d = sData;
+  if (!d) return;
+  if (!d.on) { $('sinfo').textContent = 'The stock scanner is off (STOCK_SCAN=0).'; $('sres').innerHTML = ''; return; }
+  $('sinfo').textContent = d.rows.length ? `${d.rows.length} scanned, prices from ${d.date}. 🛡 = defence` : d.busy ? 'First scan is running, about 3 minutes. Search already works.' : 'No scan yet. Search still works.';
+  // the server also knows official names ("Limited", not "Ltd."), so its matches count too
+  const hits = sHit.q === $('sq').value.trim() ? sHit.syms : new Set();
+  const words = $('sq').value.toLowerCase().split(/\s+/).filter(Boolean), g = $('sg').value, p = $('sp').value, t = +$('st').value;
+  const keys = {score: r => r.score, rs: r => r.rs == null ? -1e9 : r.rs, high: r => r.price / r.hi52};
+  const rows = d.rows.filter(r => (!g || r[g]) && r.score >= t && (!$('sf').checked || r.pick) &&
+      (!p || r.patterns.some(x => setupName(x.name) === p)) && (hits.has(r.sym) || words.every(w => (r.sym + ' ' + r.name).toLowerCase().includes(w))))
+    .sort((a, b) => (keys[$('so').value] ? keys[$('so').value](b) - keys[$('so').value](a) : 0) || a.sym.localeCompare(b.sym));
+  if (!d.rows.length) { $('sres').innerHTML = ''; return; }
+  $('sres').innerHTML = `<h3>${rows.length} scanned ${rows.length == 1 ? 'stock matches' : 'stocks match'}</h3>` +
+    (rows.length ? '<div class="cards">' + rows.slice(0, sShow).map(r =>
+      `<button class="card" data-sym="${esc(r.sym)}"><div class="r"><b>${esc(r.sym)}${r.defence ? ' 🛡' : ''}${r.pick ? tag('BREAKOUT') : ''}</b><b>₹${f(r.price)}</b></div>` +
+      `<div>${esc(r.name)}</div><div>${r.patterns.length ? esc(r.patterns.map(x => x.name).join(' + ')) : 'No fresh breakout'}</div>` +
+      `<div>Trend ${r.score}/6${r.rs == null ? '' : ` · vs NIFTY 6m <span class="${pc(r.rs)}">${r.rs >= 0 ? '+' : ''}${f(r.rs, 0)}%</span>`}</div></button>`).join('') + '</div>'
+      : '<div class="mu">Nothing matches. Try clearing a filter.</div>') +
+    (rows.length > sShow ? `<p><button class="btn more" id="smore">Show more (${rows.length - sShow})</button></p>` : '');
+}
+
+// ---- pause / start new BUY calls (exits keep working)
+let pauseBusy = false;
+function showPause(p){
+  const b = $('bPause');
+  if (typeof p !== 'boolean') return;
+  b.hidden = false; b.dataset.on = p ? '1' : '';
+  b.textContent = p ? '▶ Start calls' : '⏸ Pause calls';
+  b.className = 'btn ' + (p ? 'run' : 'stop');
+  b.title = p ? 'New BUY calls are paused. Click to start them again.' : 'Stop new BUY calls. Open trades still get SL, target and exit alerts.';
+}
+$('bPause').onclick = async () => {
+  if (pauseBusy) return;
+  const on = !$('bPause').dataset.on;
+  if (on && !confirm('Pause new BUY calls?\n\nOpen trades still get their SL, target and exit alerts. Telegram will say calls are paused.')) return;
+  pauseBusy = true;
+  try {
+    const r = await fetch('/api/pause', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({on})});
+    if (r.status == 401) { location = '/login'; return; }
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error);
+    showPause(d.paused); tick(true);
+  } catch (e) { alert("Couldn't change it. Check your connection and try again."); }
+  finally { pauseBusy = false; }
+};
+
+// ---- sell a paper trade by hand
+async function post(url, body){
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  if (r.status == 401) { location = '/login'; throw new Error('login'); }
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || "Couldn't do it. Try again.");
+  return d;
+}
+$('paper').addEventListener('click', async e => {
+  const b = e.target.closest('[data-sell]');
+  if (!b || b.disabled || !confirm(`Sell the paper trade ${b.dataset.label} now?\n\nIt sells at the next live price. Paper only, no real order.`)) return;
+  b.disabled = true; b.textContent = 'Selling…';
+  try { await post('/api/paper/sell', {sym: b.dataset.sell}); tick(true); }
+  catch (err) { if (err.message != 'login') { alert(err.message); b.disabled = false; b.textContent = 'Sell now'; } }
+});
+$('ores').addEventListener('click', async e => {
+  const b = e.target.closest('[data-oid]');
+  if (!b || b.disabled) return;
+  e.stopPropagation();                                       // don't open the stock popup
+  const sell = b.dataset.act === 'Sell now';
+  if (!confirm(sell ? `Sell the paper idea ${b.dataset.label} now, at the stock's latest price?\n\nPaper only, no real order.`
+                    : `Cancel the waiting paper idea ${b.dataset.label}?`)) return;
+  b.disabled = true; b.textContent = sell ? 'Selling…' : 'Cancelling…';
+  try { await post('/api/options/close', {id: b.dataset.oid}); oAt = 0; loadOptions(); }
+  catch (err) { if (err.message != 'login') { alert(err.message); b.disabled = false; b.textContent = b.dataset.act; } }
+}, true);
+
+// ---- stock option ideas (paper test)
+let oAt = 0;
+async function loadOptions(){
+  if (!(isPhone() ? tab === 'stocks' : ui.stocks) || Date.now() - oAt < 60e3) return;
+  oAt = Date.now();
+  let d;
+  try { d = await getJSON('/api/options'); } catch (e) { oAt = Date.now() - 45e3; return; }
+  if (!d.on) { $('osum').textContent = '(off, OPT_SCAN=0)'; $('ores').innerHTML = ''; return; }
+  $('osum').textContent = d.date ? `(${d.ideas.length} from ${d.date})` : d.busy ? '(scan running)' : '(no scan yet)';
+  const t = d.stats, nm = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}`, m = (v, n = 2) => '₹' + f(v, n);
+  let h = '<p class="warn">Paper test only, not advice. These rules lost money in the backtest. Option prices are estimates. Exit well before expiry: stock options are settled in shares.</p>';
+  h += d.ideas.length ? '<p>For the next trading day after ' + esc(d.date) + ' only:</p><div class="cards">' + d.ideas.map(x => {
+    const up = x.side === 'CE', n = x.news;
+    return `<button class="card" data-sym="${esc(x.sym)}"><div class="r"><b class="${up ? 'up' : 'dn'}">${nm(x)}</b><b>${esc(x.expiry)}</b></div>` +
+      `<div>Buy only ${up ? 'above' : 'below'} ${m(x.entry)}. Skip if it opens ${up ? 'above' : 'below'} ${m(x.limit)}</div>` +
+      `<div>Stock SL ${m(x.sl)} · Target ${m(x.tgt)} · exit after ${d.hold} sessions</div>` +
+      `<div>Option estimate: entry ${m(x.prem, 1)} · SL ${m(x.prem_sl, 1)} · target ${m(x.prem_tgt, 1)}</div>` +
+      `<div>Lot ${x.lot}: cost about ${m(x.cost, 0)} · loss at SL about ${m(x.risk, 0)} (a gap can lose more, up to the full cost)</div>` +
+      `<div>Volume ${f(x.vol, 1)}x · 50-day average ${m(x.s50)} · daily MACD ${f(x.macd)} vs ${f(x.macd_sig)}</div>` +
+      `<div>${n === null ? '⚠️ News could not be checked' : n.items.length ? esc(n.items[0]) : 'No recent news found'}</div></button>`;
+  }).join('') + '</div>' + `<p>${d.results_ok ? 'No results date announced in the next 16 days for these stocks. Check again before entry.' : '⚠️ Results dates could not be checked.'}</p>` +
+    [...new Set(d.ideas.map(x => x.side))].map(k => `<p class="mu">Backtest ${k} (estimated option prices): ${esc(d.backtest[k])}</p>`).join('')
+    : d.date ? `<p class="mu">No stock passed every check (${d.checked} checked).</p>` : '<p class="mu">The scan runs in the evening, after NSE publishes its F&amp;O file.</p>';
+  const sk = Object.entries(d.skipped);
+  if (sk.length) h += '<p class="mu">Skipped: ' + sk.map(([k, v]) => `${esc(k)} (${esc(v.slice(0, 5).join(', '))}${v.length > 5 ? ' and more' : ''})`).join('; ') + '</p>';
+  h += '<h3>Results so far (1 lot each, estimated)</h3><div class="tiles">' + tile(`Closed (${t.n})`, rs(t.pnl), pc(t.pnl)) +
+    tile('Win rate', t.win_pct == null ? '-' : f(t.win_pct, 0) + '%') + tile('Open', t.open.length) + tile('Waiting / not entered', `${t.waiting.length} / ${t.skipped}`) + '</div>';
+  const btn = (x, txt, gray) => `<button class="btn${gray ? ' gray' : ''}" data-oid="${esc(x.id)}" data-label="${nm(x)}" data-act="${esc(txt)}">${txt}</button>`;
+  h += t.open.map(x => `<div class="card"><div class="r"><b>${nm(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
+    `<div>Open since ${esc(x.in_date)} · stock SL ${m(x.sl)} · target ${m(x.tgt)}</div><div class="act">${btn(x, 'Sell now')}</div></div>`).join('');
+  h += t.waiting.map(x => `<div class="card"><div class="r"><b>${nm(x)}</b><b class="mu">waiting</b></div>` +
+    `<div>Enters only past ${m(x.entry)}</div><div class="act">${btn(x, 'Cancel', 1)}</div></div>`).join('');
+  h += t.recent.map(x => `<p>${nm(x)}: <b class="${pc(x.pnl)}">${rs(x.pnl)}</b> <span class="mu">${esc(x.why)}</span></p>`).join('');
+  if (t.n < 30) h += '<p class="mu">Fewer than 30 closed trades is too few to judge.</p>';
+  if ($('ores')._h !== h) { $('ores')._h = h; $('ores').innerHTML = h; }
+}
+
+async function searchAll(){
+  const q = $('sq').value.trim(), seq = ++sSeq;
+  if (!q || (sData && !sData.on)) { $('sother').innerHTML = ''; return; }
+  try {
+    const d = await getJSON('/api/stocks/search?q=' + encodeURIComponent(q));
+    if (seq !== sSeq) return;                                // a newer search has started
+    sHit = {q, syms: new Set(d.found.map(x => x.sym))}; renderStocks();
+    const have = new Set(((sData && sData.rows) || []).map(r => r.sym)), rest = d.found.filter(x => !have.has(x.sym));
+    $('sother').innerHTML = '<h3>Other NSE shares (checked when you open them)</h3>' + (rest.length ? '<div class="cards">' + rest.map(x =>
+      `<button class="card" data-sym="${esc(x.sym)}"><div class="r"><b>${esc(x.sym)}</b></div><div>${esc(x.name)}</div></button>`).join('') + '</div>'
+      : '<div class="mu">No other shares match.</div>');
+  } catch (e) { if (seq === sSeq) $('sother').innerHTML = '<div class="mu">Search failed. Check your connection and try again.</div>'; }
+}
+
+async function openStock(s){
+  const seq = ++dSeq;
+  $('sdh').innerHTML = `<b>${esc(s)}</b>`; $('sdb').innerHTML = '<p class="mu">Loading…</p>';
+  if (!$('sdlg').open) $('sdlg').showModal();
+  let r;
+  try {
+    const x = await fetch('/api/stock?sym=' + encodeURIComponent(s), {cache:'no-store'});
+    if (x.status == 401) { location = '/login'; return; }
+    r = await x.json();
+  } catch (e) { r = {error:'Connection problem. Try again.'}; }
+  if (seq !== dSeq) return;                                  // another stock was opened meanwhile
+  if (r.error) { $('sdb').innerHTML = `<p>${esc(r.error)}</p>`; return; }
+  const money = v => v == null ? '-' : '₹' + f(v);
+  $('sdh').innerHTML = `<b>${esc(r.sym)}</b>${r.defence ? ' 🛡' : ''}${r.pick ? tag('BREAKOUT') : ''}<div class="mu">${esc(r.name)}</div>`;
+  $('sdb').innerHTML = '<div class="tiles">' + tile('Close ' + esc(r.date), money(r.price)) + tile('Trend score', r.score == null ? '-' : r.score + '/6') +
+    tile('vs NIFTY, 6 months', r.rs == null ? '-' : (r.rs >= 0 ? '+' : '') + f(r.rs, 0) + '%', pc(r.rs)) +
+    tile(r.score == null ? 'Highest since listing' : '52-week high', money(r.hi52)) + tile('50-day average', money(r.s50)) +
+    tile('200-day average', money(r.s200)) + tile('20-day low', money(r.support)) + '</div>' +
+    (r.score == null ? '<p>Listed for less than about 1 year, so there is no trend score or pattern check yet.</p>'
+      : r.stale ? '<p class="or">No recent price, so patterns were not checked.</p>'
+      : `<p>${r.patterns.length ? r.patterns.map(x => `${esc(x.name)}: level ${money(x.level)}`).join('<br>') : 'No fresh breakout pattern'}</p>`) +
+    (r.yes.length ? `<p class="up">✓ ${esc(r.yes.join(', '))}</p>` : '') + (r.no.length ? `<p class="dn">✗ ${esc(r.no.join(', '))}</p>` : '');
+  const img = new Image();
+  img.alt = `${r.sym} daily chart`;
+  img.onerror = () => img.replaceWith(Object.assign(document.createElement('p'), {className:'mu', textContent:"Couldn't load the chart."}));
+  img.src = `/stock.png?sym=${encodeURIComponent(r.sym)}&d=${r.date}`;
+  $('sdb').append(img);
+}
+
+const saved = store.get('sflt', {});
+['sg', 'st', 'so'].forEach(k => { if (saved[k]) $(k).value = saved[k]; if (!$(k).value) $(k).selectedIndex = 0; });
+$('sf').checked = !!saved.sf;
+function filtersChanged(){
+  store.set('sflt', Object.assign({sf: $('sf').checked ? 1 : 0}, Object.fromEntries(SF.map(k => [k, $(k).value]))));
+  sShow = 30; renderStocks();
+}
+[...SF, 'sf'].forEach(k => $(k).addEventListener('change', filtersChanged));
+$('sq').addEventListener('input', () => { sShow = 30; renderStocks(); clearTimeout(sTimer); sTimer = setTimeout(searchAll, 300); });
+$('sreset').onclick = () => { $('sq').value = ''; SF.forEach(k => { $(k).selectedIndex = 0; }); $('sf').checked = false; filtersChanged(); clearTimeout(sTimer); searchAll(); };
+$('stocks').addEventListener('click', e => {
+  if (e.target.id === 'smore') { sShow += 60; renderStocks(); return; }
+  const b = e.target.closest('[data-sym]');
+  if (b) openStock(b.dataset.sym);
+});
+$('sdx').onclick = () => $('sdlg').close();
+$('sdlg').addEventListener('click', e => { if (e.target === $('sdlg')) $('sdlg').close(); });      // tap outside to close
+$('sdlg').addEventListener('close', () => { dSeq++; });
+
+applyLayers(); tick(true); setInterval(tick, 3000); setInterval(() => { loadStocks(); loadOptions(); }, 5000);
 </script>
 </body>
 </html>

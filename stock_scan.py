@@ -10,6 +10,7 @@ import io
 import json
 import logging
 import os
+import re
 import threading
 import time
 from urllib.parse import quote
@@ -24,6 +25,9 @@ HOSTS = ("https://nsearchives.nseindia.com/content/indices/", "https://www.nifty
 LISTS = {"nifty200": ("ind_nifty200list.csv", 150), "defence": ("ind_niftyindiadefence_list.csv", 10)}
 # listed defence names outside the NIFTY India Defence index (change with DEFENCE_EXTRA)
 DEFENCE_EXTRA = "AVANTEL,CYIENTDLM,DCXINDIA,IDEAFORGE,KRISHNADEF,NIBE,PREMEXPLN,ROSSTECH"
+
+ALL_URL = "https://nsearchives.nseindia.com/content/equities/EQUITY_L.csv"      # every share listed on NSE
+CACHE_SECONDS = 900  # searched stocks and their charts are reused for 15 minutes
 
 FRESH = 5            # the breakout must be at most this many sessions old
 MAX_EXT = 0.08       # skip when price is already this far above the breakout level
@@ -61,6 +65,25 @@ def load_lists(data_dir):
     return {k: dict(out.get(k) or {}) for k in LISTS}
 
 
+def load_all(path):
+    """symbol -> company name for every NSE share: (names, True if freshly downloaded, False if saved copy)."""
+    try:
+        r = requests.get(ALL_URL, headers=UA, timeout=20)
+        rows = csv.DictReader(io.StringIO(r.text.lstrip("\ufeff")), skipinitialspace=True) if r.ok else []
+        out = {x["SYMBOL"].strip(): x["NAME OF COMPANY"].strip() for x in rows
+               if x.get("SYMBOL") and x.get("NAME OF COMPANY")}
+        if len(out) >= 1000:                         # ignore block pages and half files
+            write_json(path, out)
+            return out, True
+    except (requests.RequestException, csv.Error) as e:
+        log.debug("NSE share list: %s", e)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), False
+    except (OSError, ValueError):
+        return {}, False
+
+
 def write_json(path, obj):
     try:
         with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -70,29 +93,72 @@ def write_json(path, obj):
         log.error("could not save %s: %s", path, e)
 
 
-def daily(ticker, rng="2y", now=None):
-    """Finished daily candles from Yahoo (adjusted for splits)."""
-    now = now or dt.datetime.now(IST).replace(tzinfo=None)
+def chart_json(ticker, rng, interval):
     r = requests.get("https://query1.finance.yahoo.com/v8/finance/chart/" + quote(ticker, safe=""),
-                     params={"range": rng, "interval": "1d"}, headers=UA, timeout=20)
+                     params={"range": rng, "interval": interval}, headers=UA, timeout=20)
     r.raise_for_status()
-    d = (r.json()["chart"]["result"] or [{}])[0]
-    q, out, meta = d["indicators"]["quote"][0], {}, d.get("meta") or {}
-    # for hours after the close Yahoo leaves today's candle empty, but "meta" already has the final price
+    return (r.json()["chart"]["result"] or [{}])[0]
+
+
+def live_price(ticker):
+    """Latest traded price (Yahoo, can be a few minutes late), or an error."""
+    px = (chart_json(ticker, "1d", "1d").get("meta") or {}).get("regularMarketPrice")
+    if not px:
+        raise ValueError("no price")
+    return float(px)
+
+
+def hourly_days(ticker):
+    """{date: (open, high, low, close, volume)} for each complete day of the last 5, built from hourly candles."""
+    d = chart_json(ticker, "5d", "60m")
+    q, days = d["indicators"]["quote"][0], {}
+    for k, ts in enumerate(d.get("timestamp") or []):
+        v = [q[x][k] for x in ("open", "high", "low", "close")]
+        if None in v:
+            continue
+        t = dt.datetime.fromtimestamp(ts, IST)
+        g = days.setdefault(t.date(), [v[0], v[1], v[2], v[3], t.time(), 0])
+        g[1], g[2], g[3], g[4] = max(g[1], v[1]), min(g[2], v[2]), v[3], t.time()
+        g[5] += q["volume"][k] or 0
+    # the 15:15 hour closes the day
+    return {day: (g[0], g[1], g[2], g[3], g[5]) for day, g in days.items() if g[4] >= dt.time(15, 15)}
+
+
+def daily(ticker, rng="2y", now=None):
+    """Finished daily candles from Yahoo (adjusted for splits). Yahoo sometimes leaves a finished day empty
+    for hours or a whole day; that day is filled from the same-day final price or from hourly candles."""
+    now = now or dt.datetime.now(IST).replace(tzinfo=None)
+    d = chart_json(ticker, rng, "1d")
+    q, out, meta, gaps = d["indicators"]["quote"][0], {}, d.get("meta") or {}, []
     mt = meta.get("regularMarketTime")
     mt = dt.datetime.fromtimestamp(mt, IST) if mt else None
     for k, ts in enumerate(d.get("timestamp") or []):
         v = [q[x][k] for x in ("open", "high", "low", "close")]
         day = dt.datetime.fromtimestamp(ts, IST).date()
+        if day > now.date() or (day == now.date() and now.time() < dt.time(15, 45)):
+            continue                                 # not finished yet
         if None in v and mt and mt.date() == day and mt.time() >= dt.time(15, 25):
             px = meta.get("regularMarketPrice")
             hi, lo = meta.get("regularMarketDayHigh"), meta.get("regularMarketDayLow")
             if px and hi and lo:
                 op = v[0] or (out[max(out)]["c"] if out else px)
                 v = [min(max(op, lo), hi), hi, lo, px]
-        if None in v or (day == now.date() and now.time() < dt.time(15, 45)):
+        if None in v:
+            gaps.append((day, q["volume"][k]))
             continue
         out[day] = {"t": day, "o": v[0], "h": v[1], "l": v[2], "c": v[3], "v": q["volume"][k] or 0}
+    recent = [(day, vol) for day, vol in gaps if (now.date() - day).days <= 4]
+    if recent:
+        try:
+            hours = hourly_days(ticker)
+        except (requests.RequestException, ValueError, KeyError, TypeError, IndexError) as e:
+            log.debug("hourly %s: %s", ticker, e)
+            hours = {}
+        for day, vol in recent:
+            if day in hours:
+                o, h, l, c, hv = hours[day]
+                # hourly volume runs low (a volume check may then miss), so the daily figure wins when Yahoo has it
+                out[day] = {"t": day, "o": o, "h": h, "l": l, "c": c, "v": vol or hv}
     return [out[k] for k in sorted(out)]
 
 
@@ -222,6 +288,8 @@ class StockScanner:
         self.extra = [x.strip().upper() for x in extra.split(",") if x.strip()]
         self.path = os.path.join(data_dir, "stock_scan.json")
         self.busy = threading.Lock()
+        self.all_lock, self.all, self.all_next = threading.Lock(), {}, 0
+        self.cache = {}                              # (kind, symbol) -> (time, value)
         self.state = {"date": None, "rows": {}, "sent": {}, "sent_date": None, "failed": []}
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -238,8 +306,9 @@ class StockScanner:
             names = dict(lists["nifty200"])
             names.update(lists["defence"])
             defence = set(lists["defence"]) | set(self.extra)
+            every = self.all_names()
             for x in self.extra:
-                names.setdefault(x, x)
+                names.setdefault(x, every.get(x, x))
             idx = daily("^NSEI")
             if not idx or not names:
                 return False
@@ -273,6 +342,78 @@ class StockScanner:
             return False
         finally:
             self.busy.release()
+
+    # ---- search: any NSE share
+    def all_names(self):
+        """Every NSE share, refreshed once a day. Falls back to the scanned stocks."""
+        with self.all_lock:
+            if time.time() >= self.all_next:
+                names, fresh = load_all(os.path.join(self.dir, "all_stocks_cache.json"))
+                self.all = names or self.all
+                self.all_next = time.time() + (86400 if fresh else 600)
+            out = dict(self.all)
+        for s, r in self.state["rows"].items():
+            out.setdefault(s, r["name"])
+        return out
+
+    def search(self, q, limit=20):
+        """[(symbol, name)] by symbol or company name, best match first."""
+        q = " ".join(q.lower().split())[:60]
+        if not q:
+            return []
+        words, found = q.split(), []
+        for sym, name in self.all_names().items():
+            s, n = sym.lower(), name.lower()
+            if s == q:
+                rank = 0
+            elif s.startswith(q):
+                rank = 1
+            elif n.startswith(q):
+                rank = 2
+            elif all(any(p.startswith(w) for p in re.split(r"[^a-z0-9&]+", n)) for w in words):
+                rank = 3
+            elif q in s or all(w in n for w in words):
+                rank = 4
+            else:
+                continue
+            found.append((rank, sym not in self.state["rows"], len(sym), sym, name))
+        return [(x[3], x[4]) for x in sorted(found)[:limit]]
+
+    def cached(self, key, make):
+        hit = self.cache.get(key)
+        if hit and time.time() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+        val = make()
+        for k in sorted(list(self.cache), key=lambda k: self.cache.get(k, (0,))[0])[:-60]:     # keep it small
+            self.cache.pop(k, None)
+        self.cache[key] = (time.time(), val)
+        return val
+
+    def info(self, sym):
+        """Details of one stock: from the scan, or checked now. None = unknown symbol. Raises if prices can't load."""
+        r = self.state["rows"].get(sym)
+        if r:
+            return r
+        if not re.fullmatch(r"[A-Z0-9&-]{1,20}", sym) or sym not in self.all_names():
+            return None
+        return self.cached(("info", sym), lambda: self.check_now(sym))
+
+    def check_now(self, sym):
+        idx = self.cached(("index", ""), lambda: daily("^NSEI"))
+        b = daily(sym + ".NS")
+        if not b or not idx:
+            raise ValueError("no prices")
+        r = check(b, idx)
+        if r is None:                                # listed for less than about a year: price and chart only
+            c = [x["c"] for x in b]
+            r = {"price": c[-1], "date": b[-1]["t"].isoformat(), "score": None, "patterns": [], "level": None,
+                 "support": min(x["l"] for x in b[-20:]), "s50": sma(c, 50), "s200": sma(c, 200),
+                 "hi52": max(x["h"] for x in b), "rs": None, "vol": 0, "yes": [], "no": [], "pick": False}
+        stale = (idx[-1]["t"] - b[-1]["t"]).days > 0
+        if stale:                                    # an old price must never look like a fresh breakout
+            r = dict(r, patterns=[], level=None, pick=False)
+        return dict(r, name=self.all_names().get(sym, sym), defence=sym in self.extra or sym in self.defence_names(),
+                    n200=False, stale=stale)
 
     def picks(self, defence=False):
         rows = [(s, r) for s, r in self.state["rows"].items() if r["pick"] and (r["defence"] if defence else r["n200"])]
@@ -321,23 +462,40 @@ class StockScanner:
             return set()
 
     def stock_msg(self, sym):
-        r = self.state["rows"].get(sym)
+        try:
+            r = self.info(sym)
+        except Exception as e:  # noqa
+            log.warning("stock %s: %s", sym, e)
+            return f"Couldn't load prices for {esc(sym)}. Try again in a few minutes."
         if not r:
-            return (f"{esc(sym)} is not in the scan. Use the NSE symbol of a NIFTY 200 or defence stock, e.g. /stock HAL"
-                    if self.state["rows"] else self.none_yet())
+            return f"No NSE share found for {esc(sym)}."
+
+        def rs(v):
+            return "-" if v is None else f"₹{v:,.2f}"
+
+        if r["score"] is None:
+            return "\n".join([
+                f"▫️ <b>{esc(sym)}</b> {esc(r['name'])}{' 🛡' if r['defence'] else ''}",
+                f"{rs(r['price'])} on {r['date']}",
+                "Listed for less than about 1 year, so there is no trend score or pattern check yet.",
+                f"Highest since listing {rs(r['hi52'])} | 20-day low {rs(r['support'])}", NOTE])
         pats = "\n".join(f"• {esc(n)} (level ₹{lv:,.2f})" for n, lv in r["patterns"]) or "• No fresh breakout pattern"
         return "\n".join([
             f"{'📈' if r['pick'] else '▫️'} <b>{esc(sym)}</b> {esc(r['name'])}{' 🛡' if r['defence'] else ''}",
-            f"₹{r['price']:,.2f} on {r['date']}   Trend {r['score']}/6", pats,
+            f"₹{r['price']:,.2f} on {r['date']}   Trend {r['score']}/6",
+            "⚠️ No recent price, so patterns were not checked" if r.get("stale") else pats,
             f"50-day avg ₹{r['s50']:,.2f} | 200-day avg ₹{r['s200']:,.2f}",
             f"52-week high ₹{r['hi52']:,.2f} | 20-day low ₹{r['support']:,.2f}",
             "✅ " + (", ".join(r["yes"]) or "none"), "❌ " + (", ".join(r["no"]) or "none"), NOTE])
 
     def chart(self, sym):
-        """Daily chart PNG: candles, 50/200-day averages, breakout levels, volume."""
-        r = self.state["rows"].get(sym)
-        if not r:
-            return None
+        """Daily chart PNG for any NSE share (None = unknown symbol)."""
+        r = self.info(sym)
+        return self.cached(("chart", sym, r["date"]), lambda: self.draw(sym, r)) if r else None
+
+    @staticmethod
+    def draw(sym, r):
+        """Candles, 50/200-day averages, breakout levels, volume."""
         import matplotlib
         matplotlib.use("Agg")
         from matplotlib.figure import Figure         # no pyplot: safe outside the main thread
@@ -370,12 +528,25 @@ class StockScanner:
             for sp in z.spines.values():
                 sp.set_color("#2a2f3a")
         ax.yaxis.tick_right()
-        ax.set_title(f"{sym}  daily  {v[-1]['t']:%d %b %Y}  {c[-1]:,.2f}  Trend {r['score']}/6",
+        ax.set_title(f"{sym}  daily  {v[-1]['t']:%d %b %Y}  {c[-1]:,.2f}" + ("" if r["score"] is None else f"  Trend {r['score']}/6"),
                      color="#ffffff", fontsize=11, loc="left", parse_math=False)
         ax.legend(loc="upper left", fontsize=8, facecolor="#171b23", edgecolor="#2a2f3a", labelcolor="#d0d4dc")
         f = io.BytesIO()
         fig.savefig(f, format="png", dpi=110, facecolor=fig.get_facecolor(), bbox_inches="tight")
         return f.getvalue()
+
+    @staticmethod
+    def public(sym, r):
+        """One stock for the dashboard."""
+        keep = ("name", "price", "date", "score", "level", "support", "s50", "s200", "hi52", "rs", "yes", "no",
+                "pick", "defence", "n200")
+        return dict({k: r[k] for k in keep}, sym=sym, stale=r.get("stale", False),
+                    patterns=[{"name": n, "level": lv} for n, lv in r["patterns"]])
+
+    def table(self):
+        st = self.state
+        return {"date": st["date"], "busy": self.busy.locked(), "failed": st["failed"],
+                "rows": [self.public(s, r) for s, r in st["rows"].items()]}
 
     def alert(self):
         """New setups since the last alert (None when there is nothing new). A setup repeats only after 30 days."""
@@ -402,7 +573,7 @@ class StockScanner:
         return "\n\n".join([f"🔔 <b>New long-term chart setups</b> ({st['date']}), NIFTY 200 + defence 🛡{more}"]
                            + [self.line(s, r) for s, r, _ in show] + ["Details and chart: /stock SYMBOL", NOTE])
 
-    def loop(self, send, at, now_fn):
+    def loop(self, send, at, now_fn, paused=lambda: False):
         """Scan at startup, then after each market close. Retries every 30 minutes if the data isn't ready."""
         last_try = 0
         while True:
@@ -413,7 +584,7 @@ class StockScanner:
                 last_try = time.time()
                 if self.scan():
                     # alert only on today's closing prices: no alerts on holidays or after a daytime restart
-                    if self.state["date"] == n.date().isoformat() and n.time() >= at:
+                    if self.state["date"] == n.date().isoformat() and n.time() >= at and not paused():
                         msg = self.alert()
                         if msg:
                             send(msg)

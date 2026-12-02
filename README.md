@@ -5,9 +5,13 @@ Server version of the "CE/PE Option Buying Helper v14" TradingView indicator. It
 in MCX hours 09:00–23:30/23:55), builds 5-minute candles, sends Telegram alerts with
 a chart picture and shows a TradingView-style web dashboard.
 
-## Signals (same rules as the Pine script)
+## Signals
 BUY CE / BUY PE on 5-min candle close, 10:00–15:00 only, when:
-- **BIAS ≥ +6/10** (prev close, VWAP, PCR, EMA 9/21, opening range, Supertrend, RSI, MACD, DMI, 15-min trend)
+- **BIAS +5 or more out of 6 for CE, -5 or less for PE** (`BIAS_THR`): previous close, VWAP, EMA 9/21, opening range,
+  RSI 14 (above 50 / below 45) and 15-minute trend
+- Shown on the dashboard only, never used for BUY or EXIT: PCR, MACD histogram cross, +DI/-DI and Bollinger Bands
+  (20, 2). Supertrend isn't a check
+  (it's still an optional chart layer, off by default)
 - **4-check ≥ +3/4** (trendline, VWAP, EMA 9/21, prev close)
 - market not choppy or sideways, not against a clear trend, ADX ≥ 18, EMA 21 sloping the right way
 - a trigger fires (breakout-retest, VWAP bounce, support bounce, trendline bounce or break-retest)
@@ -16,7 +20,7 @@ BUY CE / BUY PE on 5-min candle close, 10:00–15:00 only, when:
 
 **Trendline breakout** (`TL_BREAK_ENTRY=1`): BUY on the candle that breaks the trendline, or up to 2 candles later if price
 dips back and closes beyond the line again. It still needs the bias, 4-check, candle confirmation, EMA slope and risk limit,
-and is skipped in a choppy market. ADX and the sideways filter are slow to react to a new breakout, so it checks +DI/-DI instead.
+and is skipped in a choppy market. ADX and the sideways filter are slow to react to a new breakout, so it skips them.
 For room to target it checks only the previous-day high/low and major psychological levels. It won't enter more than
 1.5 ATR from the line. The 2-losses-a-day limit still applies.
 
@@ -24,6 +28,12 @@ Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades 
 
 **Support/resistance:** swing highs and lows of the last 200 candles, previous-day high/low/close (PDH/PDL/PDC),
 psychological round numbers (Psy, ★ = major) and the opening range.
+
+## Pause / Start
+**⏸ Pause calls** on the dashboard (or `/pause` in the owner's private chat with the bot) stops **new BUY calls**: index and
+crude entries, paper trades, expiry alerts, stock setups and option ideas. Open trades still get their SL, target and exit alerts,
+and status and news updates continue. **▶ Start calls** (or `/resume`) starts them again. Telegram tells everyone either way.
+It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use `/pause` and `/resume`.
 
 ## Telegram
 - BUY CE / BUY PE / EXIT / WAIT (before 10 AM) / trendline broken — each with a chart picture
@@ -36,7 +46,8 @@ psychological round numbers (Psy, ★ = major) and the opening range.
   Moneycontrol) with a rough news mood from headline keywords. For each symbol it shows which side fits (BUY CE / BUY PE / wait),
   the strike to watch, and whether to enter now.
 - **Commands** — type in your bot's chat: `/status`, `/news`, `/nifty`, `/banknifty`, `/finnifty`, `/sensex`, `/crude`,
-  `/paper`, `/stocks`, `/defence`, `/stock HAL`, `/help`.
+  `/paper`, `/stocks`, `/defence`, `/stock HAL`,
+  `/options`, `/optresults`, `/help`.
   The bot answers only the chat IDs in `TELEGRAM_CHAT_ID`.
 - **Share with others:** put several IDs in `TELEGRAM_CHAT_ID`, comma-separated, or add the bot to a Telegram group
   and add the group's ID (type `/id` in the group to see it).
@@ -47,6 +58,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - **LTP** results use real option premiums (NIFTY, BANKNIFTY, FINNIFTY). **EST** results are spot points × 0.5 delta, without time
   decay or IV changes. Crude oil and SENSEX are always EST, so real results can be worse.
 - Includes charges (`PAPER_COST`) and slippage (`PAPER_SLIP`). If price jumps past the stop, the worse price is used.
+- **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
   To start again: stop the bot, rename `paper.json`, start the bot. `PAPER_CAPITAL` only applies to a new account.
@@ -59,17 +71,53 @@ come from NSE and update on their own. Extra stocks can be added, but no list is
 - **Trend score (needs 4/6):** above the 200-day average, 50-day above 200-day, 200-day rising, within 25% of the 52-week high,
   stronger than NIFTY over 6 months, high volume.
 - **Telegram:** new setups after 16:15 on trading days (🛡 = defence). Commands: `/stocks`, `/defence`, `/stock HAL` (with chart).
+- **Search any NSE share** (about 2,600) by symbol or company name: in the dashboard's Stocks panel, or in Telegram with
+  `/stock HAL` or `/stock tata motors`. Shares outside the scan are checked when you open them, and aren't included in alerts.
+- **Dashboard filters** for the scanned stocks: group (NIFTY 200 / defence), pattern, trend score, fresh breakouts only, and sorting.
 - Stocks with less than about 1 year of price history can't be scored. `/defence` lists the defence stocks it couldn't scan.
 - It only reads charts. It doesn't check results, debt, valuation or news, and it isn't investment advice.
+
+## Stock option ideas: paper test (`OPT_SCAN=1`)
+**These rules lost money in the backtest. Use them for paper testing only. They are not investment advice.** No orders are placed.
+
+Each evening the bot checks every NSE F&O stock, using finished daily candles and NSE's end-of-day F&O file. All of these must agree:
+- **50-day average:** price above it and the average rising (CE), or below and falling (PE)
+- **Daily MACD (12/26/9):** a fresh cross in the last 3 sessions, still getting stronger
+- **Volume:** at least 1.5 × the 20-day average, on a green candle (CE) or red candle (PE)
+
+An idea is skipped if results are due within 16 days (from NSE's calendar, which only has dates already announced), if recent
+headlines clearly point the other way (a rough keyword check), if the option isn't traded enough (100 contracts traded and
+100 lots of open interest), or if the estimated loss on 1 lot at the stop-loss is above `OPT_MAX_RISK`.
+
+- **Option:** nearest liquid strike, in the first monthly expiry at least 20 days away
+- **Entry (next trading day only):** the stock trades past the signal candle's high (CE) or low (PE). Skip it if the stock opens more than 0.5 ATR past that price.
+- **Exit:** stop-loss 1.5 ATR, target 3 ATR (2R), both on the **stock price**, or after 10 sessions. Option prices at those levels are
+  estimates (Black-Scholes with the closing IV, about 3 days after entry). A gap can lose more than shown, up to the full premium.
+- **Telegram:** evening alert after 19:30, `/options` and `/optresults`. Every alerted idea is followed as 1 lot (dashboard: **Sell now** /
+  **Cancel**). Results are updated
+  daily and estimated with time decay, spread and charges, but with unchanged IV. They are separate from `/paper`.
+
+**Backtest:** 223 of today's Nifty 200 and defence stocks (not exactly the F&O list), about 5 years to 30 Nov 2026. It used modelled option
+prices (20-day volatility × 1.15), because past premiums weren't used. News, results dates, liquidity and `OPT_MAX_RISK` weren't included.
+
+| | Trades | Won | Average option result |
+|---|---|---|---|
+| Random entries | 4,856 | 31% | -6.7% |
+| These rules, CE | 1,470 | 34% | -1.3% |
+| These rules, PE (off by default, `OPT_PE=1` to turn on) | 509 | 26% | -16.4% |
+
+Stock options that expire in the money are settled in shares, which can need a lot of money. Exit well before expiry.
 
 ## Dashboard — `http://YOUR_SERVER_IP:8080`
 - NIFTY / BANKNIFTY / FINNIFTY / SENSEX / CRUDEOIL switch and 5m / 15m / 1H switch (1H = about 6 months of history)
 - Banner: ENTER / DON'T ENTER with the reason, market type and 4-check
 - Table: every indicator, stop-loss, target, risk in ₹, support/resistance, psychology, expiry
-- Chart: VWAP, EMA 9/21, PDC/PDH/PDL, trendlines, S/R and BUY zones, BUY/EXIT labels, entry/SL/target lines, RSI
+- Chart: VWAP, EMA 9/21, Bollinger Bands, PDC/PDH/PDL, trendlines, S/R and BUY zones, BUY/EXIT labels, entry/SL/target lines, RSI
 - Scanner: the other indices plus stocks
 - Paper trading results
-- **Phone:** works upright or sideways, with Chart / Details / Scanner / Paper tabs at the bottom
+- Stock option ideas (paper test) with their results
+- Stocks: search any NSE share, filter the scanned stocks, tap one for its chart
+- **Phone:** works upright or sideways, with Chart / Details / Scanner / Stocks / Paper tabs at the bottom
 - Each piece of information appears in one place only
 
 ## Install (Ubuntu VPS, as root)
@@ -89,7 +137,7 @@ Test with fake data: `venv/bin/python nifty_bot.py --test` (Telegram) or `DASH_P
 - 5m and 15m history starts at about 60 days (Yahoo's limit) and grows as the bot saves candles.
 - **Crude oil is approximate:** MCX has no free live feed, so price = WTI crude (NYMEX) × USD/INR. It tracks MCX
   closely, but not to the rupee. No option premiums or PCR for crude. Check the real price in your broker app before trading.
-  Crude entries: 09:30–23:00, square-off 23:20.
+  Crude entries: 10:00–23:00, square-off 23:20.
 - SENSEX has no PCR and uses TWAP instead of VWAP, because NSE doesn't publish BSE data.
 - Lot sizes in `INSTRUMENTS` (NIFTY 65, BANKNIFTY 30, FINNIFTY 60, SENSEX 20) change from time to time. Verify them.
 - The dashboard uses plain http. Put it behind https if you use a domain.

@@ -4,7 +4,9 @@ candles.csv
 candles_*.csv
 paper.json*
 stock_scan.json*
+stock_options.json*
 stock_lists_cache.json*
+all_stocks_cache.json*
 chart.png
 venv/
 __pycache__/

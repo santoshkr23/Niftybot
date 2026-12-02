@@ -3,6 +3,8 @@ nifty-bot.env
 candles.csv
 candles_*.csv
 paper.json*
+paper_auto.json*
+pause.json*
 stock_scan.json*
 stock_options.json*
 stock_lists_cache.json*

@@ -77,7 +77,8 @@ CFG = {
     "PAPER_CAPITAL": float(E("PAPER_CAPITAL", "100000")),
     "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
     "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
-    "PAPER_LTP_SECONDS": 120,                        # option price older than this is not used
+    "PAPER_LTP_SECONDS": 120,
+    "PAPER_STOCK_COST_PCT": float(E("PAPER_STOCK_COST_PCT", "0.12")),   # stock charges, % of value, on buy and on sell                        # option price older than this is not used
     # long-term chart screener (daily candles): NIFTY 200 + defence stocks
     "STOCK_SCAN": E("STOCK_SCAN", "1") == "1",
     "STOCK_SCAN_TIME": E("STOCK_SCAN_TIME", "16:15"),
@@ -104,7 +105,15 @@ CFG = {
     "PSY_STEP": 100, "PSY_MAJOR": 500,
     "ENTRY_FROM": dt.time(10, 0), "ENTRY_TO": dt.time(15, 0), "LATE_FROM": dt.time(15, 0),
     "SQUARE_OFF": dt.time(15, 15),
-    "MAX_LOSSES_DAY": 2,
+    "MAX_LOSSES_DAY": 2,                                     # per symbol
+    # all symbols together: no new trade today after this many losing trades or this much lost (0 = off)
+    "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "3")),
+    "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "5000")),
+    # trailing stop-loss in Rs for 1 trade: "profit:locked" steps; above the last step every extra TRAIL_ROUND
+    # of profit locks TRAIL_ROUND more. Profit = spot points x DELTA x lot x LOTS.
+    "TRAIL": E("TRAIL", "1") == "1",
+    "TRAIL_STEPS": E("TRAIL_STEPS", "2000:500,2500:750,3000:1200,4000:3000"),
+    "TRAIL_ROUND": float(E("TRAIL_ROUND", "500")),
     "STRIKE_STEP": 50,
 }
 
@@ -1049,6 +1058,59 @@ def draw_chart(cs, a, trades, title="NIFTY 5-min", show=110):
     return out.getvalue()
 
 
+# ============================================================ trailing stop-loss and the daily stop
+def trail_steps():
+    out = []
+    for part in str(CFG["TRAIL_STEPS"]).split(","):
+        try:
+            a, b = (float(x) for x in part.split(":"))
+        except ValueError:
+            continue
+        if 0 <= b < a:
+            out.append((a, b))
+    return sorted(out)
+
+
+def trail_lock(profit):
+    """Rs of profit to lock for the best profit so far, or None while it is below the first step."""
+    steps, lock = trail_steps(), None
+    for at, keep in steps:
+        if profit >= at:
+            lock = keep
+    if steps and profit >= steps[-1][0] and CFG["TRAIL_ROUND"] > 0:
+        at, keep = steps[-1]                         # past the last step: lock follows the profit, step by step
+        r = CFG["TRAIL_ROUND"]
+        lock = keep + math.floor((profit - at) / r) * r
+    return lock
+
+
+DAY_STOP_SENT = {"day": None}
+
+
+def day_totals(day, bot=None):
+    """(losing trades, Rs result) closed on `day` across all symbols. Paper results when paper trading is on,
+    otherwise spot points x DELTA x lot x LOTS."""
+    paper = (bot.paper if bot else None) or PAPER
+    if paper:
+        with paper.lock:
+            rows = [x["pnl"] for x in paper.closed() if x.get("t_out", "")[:10] == day.isoformat()]
+    else:
+        bots = list(BOTS.values()) + ([bot] if bot and bot not in BOTS.values() else [])
+        rows = [t["pts"] * CFG["DELTA"] * b.inst["lot"] * CFG["LOTS"] for b in bots for t in b.trades
+                if not t["open"] and t.get("exit_t") and t["exit_t"].date() == day]
+    return sum(1 for v in rows if v < 0), sum(rows)
+
+
+def day_stop(day, bot=None):
+    """Reason text when the daily stop for all symbols is reached, else None."""
+    n, rs = day_totals(day, bot)
+    if CFG["MAX_LOSSES_ALL"] and n >= CFG["MAX_LOSSES_ALL"]:
+        return f"{n} losing trades today across all symbols"
+    if CFG["MAX_LOSS_RS_DAY"] and -rs >= CFG["MAX_LOSS_RS_DAY"]:
+        return f"₹{-rs:,.0f} lost today across all symbols"
+    return None
+
+
 # ============================================================ pause: stops new BUY calls only
 PAUSE_LOCK = threading.Lock()
 
@@ -1077,6 +1139,29 @@ def set_pause(on, who):
     log.info("new BUY calls %s by %s", "paused" if on else "started", who)
     tg_text("⏸ <b>New BUY calls PAUSED</b>\nOpen trades still get their SL, target and exit alerts. Updates continue."
             if on else "▶️ <b>New BUY calls STARTED again</b>")
+    return True
+
+
+def paper_auto():
+    """False when automatic paper trades are switched off (BUY alerts still go out)."""
+    try:
+        with open(os.path.join(CFG["DATA_DIR"], "paper_auto.json"), encoding="utf-8") as f:
+            return bool(json.load(f).get("on", True))
+    except (OSError, ValueError):
+        return True
+
+
+def set_paper_auto(on, who):
+    with PAUSE_LOCK:
+        if paper_auto() == on:
+            return False
+        p = os.path.join(CFG["DATA_DIR"], "paper_auto.json")
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")}, f)
+        os.replace(p + ".tmp", p)
+    log.info("auto paper trading %s by %s", "on" if on else "off", who)
+    tg_text("📝 <b>Auto paper trading ON</b>: BUY calls open paper trades again." if on else
+            "📝 <b>Auto paper trading OFF</b>: BUY calls still come, but no paper trade is opened. Open paper trades still exit.")
     return True
 
 
@@ -1170,12 +1255,14 @@ class Paper:
 
     def __init__(self, path=None):
         self.path, self.lock = path, threading.RLock()
-        self.capital, self.trades = CFG["PAPER_CAPITAL"], []
+        self.capital, self.trades, self.stocks = CFG["PAPER_CAPITAL"], [], []
+        self.prices = {}                             # symbol -> (time, price) for the holdings view
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
                 self.capital, self.trades = float(d["capital"]), list(d["trades"])
+                self.stocks = list(d.get("stocks") or [])
             except (ValueError, KeyError, TypeError) as e:
                 bad = f"{path}.bad-{int(time.time())}"
                 os.replace(path, bad)                # keep the damaged file, never overwrite it
@@ -1187,7 +1274,7 @@ class Paper:
         try:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"capital": self.capital, "trades": self.trades}, f, indent=1)
+                json.dump({"capital": self.capital, "trades": self.trades, "stocks": self.stocks}, f, indent=1)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
@@ -1201,8 +1288,60 @@ class Paper:
         return [x for x in self.trades if not x["open"] and not x.get("void")]
 
     def free_cash(self):
-        return (self.capital + sum(x["pnl"] for x in self.closed())
-                - sum(x["reserve"] for x in self.trades if x["open"]))
+        return (self.capital + sum(x["pnl"] for x in self.closed()) + self.stock_realised()
+                - sum(x["reserve"] for x in self.trades if x["open"])
+                - sum(x["cost_in"] for x in self.stocks if x["open"]))
+
+    # ---- stocks bought and sold by hand (paper only)
+    def stock_realised(self):
+        return sum(x["pnl"] for x in self.stocks if not x["open"])
+
+    def buy_stock(self, sym, name, qty, px):
+        """(message, None) or (None, reason)."""
+        fee = px * qty * CFG["PAPER_STOCK_COST_PCT"] / 100
+        with self.lock:
+            cost = px * qty + fee
+            if cost > self.free_cash():
+                return None, f"Not enough paper cash: needs ₹{cost:,.0f}, free ₹{self.free_cash():,.0f}"
+            x = {"id": f"{sym}-{int(time.time() * 1000)}", "sym": sym, "name": name, "qty": qty, "px_in": px, "fee_in": fee,
+                 "cost_in": cost, "t": now_ist().isoformat(timespec="seconds"), "open": True}
+            self.stocks.append(x)
+            self.save()
+        return (f"📝 Paper: BOUGHT {qty} {html.escape(sym)} at ₹{px:,.2f} (₹{cost:,.0f} with charges)"), None
+
+    def sell_stock(self, sid, px):
+        with self.lock:
+            x = next((y for y in self.stocks if y["id"] == sid and y["open"]), None)
+            if not x:
+                return None
+            fee = px * x["qty"] * CFG["PAPER_STOCK_COST_PCT"] / 100
+            pnl = px * x["qty"] - fee - x["cost_in"]
+            x.update(open=False, px_out=px, fee_out=fee, pnl=pnl, t_out=now_ist().isoformat(timespec="seconds"))
+            self.save()
+        return (f"📝 Paper: SOLD {x['qty']} {html.escape(x['sym'])} at ₹{px:,.2f}   P&amp;L <b>₹{pnl:+,.0f}</b> after charges")
+
+    def stock_view(self, price_fn):
+        """Holdings with the latest price (cached for a minute), plus recent sales."""
+        with self.lock:
+            rows = [dict(x) for x in self.stocks]
+        for x in rows:
+            if not x["open"]:
+                continue
+            hit = self.prices.get(x["sym"])
+            if not hit or time.time() - hit[0] > 60:
+                try:
+                    hit = (time.time(), price_fn(x["sym"]))
+                    self.prices[x["sym"]] = hit
+                except Exception as e:  # noqa
+                    log.debug("price %s: %s", x["sym"], e)
+            if hit:
+                x["px_now"] = hit[1]
+                x["pnl"] = hit[1] * x["qty"] * (1 - CFG["PAPER_STOCK_COST_PCT"] / 100) - x["cost_in"]
+        held = [x for x in rows if x["open"]]
+        done = sorted((x for x in rows if not x["open"]), key=lambda x: x["t_out"], reverse=True)
+        return {"holdings": held, "sold": done[:15], "realised": sum(x["pnl"] for x in done),
+                "unrealised": sum(x.get("pnl", 0) for x in held), "invested": sum(x["cost_in"] for x in held),
+                "free": self.free_cash()}
 
     @staticmethod
     def ltp(bot, strike, side, expiry=None):
@@ -1261,6 +1400,13 @@ class Paper:
             return (f"📝 Paper: SOLD {x['strike']:.0f} {x['side']}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after costs)   "
                     f"Balance ₹{self.capital + sum(y['pnl'] for y in self.closed()):,.0f}")
 
+    def trail(self, sym, sl, lock):
+        with self.lock:
+            x = self.find(sym)
+            if x:
+                x["sl"], x["lock"] = sl, lock
+                self.save()
+
     def mark(self, sym, t):
         """Remember the last candle already checked, so a restart continues after it."""
         with self.lock:
@@ -1278,7 +1424,7 @@ class Paper:
                 day = dt.datetime.fromisoformat(x["t"])
                 seen = dt.datetime.fromisoformat(x["seen"])
                 tr = {"side": x["side"], "t": day, "entry": x["spot_in"], "open": True, "sl": x["sl"],
-                      "tgt": x["tgt"], "why": x["why"], "rs": x["rs"]}
+                      "tgt": x["tgt"], "why": x["why"], "rs": x["rs"], "lock": x.get("lock")}
                 bot.trades.append(tr)
                 bot.trade = tr
                 bot.status = f"{x['side']} running ({x['why']})"
@@ -1344,7 +1490,8 @@ class Paper:
         def groups(k):
             return [dict(self.stats([y for y in rows if y[k] == v]), name=v) for v in sorted({y[k] for y in rows})]
 
-        return {"capital": self.capital, "balance": self.capital + sum(y["pnl"] for y in rows),
+        return {"capital": self.capital, "balance": self.capital + sum(y["pnl"] for y in rows) + self.stock_realised(),
+                "auto": paper_auto(),
                 "today": self.stats([y for y in rows if y["t_out"][:10] == day]), "all": self.stats(rows),
                 "open": opens, "setups": groups("setup"), "symbols": groups("sym"),
                 "recent": sorted(rows, key=lambda y: y["t_out"], reverse=True)[:last]}
@@ -1460,7 +1607,7 @@ class Bot:
                 events.append(f"⚠️ <b>{self.name}: RESISTANCE TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(a['rv'])})\nPE side weak - watch for CE on retest")
 
         # entries (none while paused)
-        day_ok = CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]
+        day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
         for side in () if paused() else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
@@ -1479,7 +1626,8 @@ class Bot:
             self.trades.append(self.trade)
             self.status = f"{side} running ({a['why_' + lo]})"
             self.signal_now = side
-            note = self.paper.open(self, self.trade) if self.paper else ""
+            note = self.paper.open(self, self.trade) if self.paper and paper_auto() else \
+                ("📝 Paper: not taken, auto paper trading is off" if self.paper else "")
             events.append(self.entry_msg(a) + ("\n" + note if note else ""))
             break
 
@@ -1532,6 +1680,11 @@ class Bot:
         # an old candle must not be priced with today's option premium
         live = live and tr["exit_t"].date() == now_ist().date()
         note = self.paper.close(self, px if fill is None else fill, why, tr["exit_t"], live) if self.paper else ""
+        day = tr["exit_t"].date()
+        stop = day_stop(day, self)
+        if stop and DAY_STOP_SENT["day"] != day:
+            DAY_STOP_SENT["day"] = day
+            note += ("\n" if note else "") + f"⛔ <b>DAILY STOP</b>: {stop}. No new trades today for any symbol."
         return (f"{icon} <b>{self.name} EXIT {tr['side']}</b> — {why}\n{self.name} {px:,.2f}   "
                 f"Result {pts:+.1f} pts (spot)" + ("\n" + note if note else ""))
 
@@ -1554,18 +1707,41 @@ class Bot:
         sl_fill = tr["sl"] if gap is None else min(tr["sl"], gap) if tr["side"] == "CE" else max(tr["sl"], gap)
         hi = lo if hi is None else hi
         msg = None
+        stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else "Stoploss hit"
         if tr["side"] == "CE":
             if lo <= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit", t, sl_fill, live)
+                msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif hi >= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
         else:
             if hi >= tr["sl"]:
-                msg = self.close_trade(tr["sl"], "Stoploss hit", t, sl_fill, live)
+                msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif lo <= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
+        if not msg:
+            # after the stop check: within one candle the low may have come before the high
+            msg = self.trail(tr, hi if tr["side"] == "CE" else lo)
         if msg and not self.demo:
             tg_text(msg)
+
+    def trail(self, tr, best):
+        """Move the stop-loss up (CE) / down (PE) when the best profit reaches a step. Returns the message or None."""
+        if not CFG["TRAIL"]:
+            return None
+        d = 1 if tr["side"] == "CE" else -1
+        tr["best"] = best if tr.get("best") is None else (max if d == 1 else min)(tr["best"], best)
+        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        lock = trail_lock((tr["best"] - tr["entry"]) * d * per_pt)
+        if lock is None:
+            return None
+        new = tr["entry"] + d * lock / per_pt
+        if (new - tr["sl"]) * d <= 1e-9:
+            return None                              # never loosen the stop
+        tr["sl"], tr["lock"] = new, lock
+        if self.paper:
+            self.paper.trail(self.name, new, lock)
+        return (f"🔒 <b>{self.name} {tr['side']}: trailing SL moved to {new:,.2f}</b>\n"
+                f"Locks about ₹{lock:,.0f} profit (1 lot, estimate). Best so far {tr['best']:,.2f}, target {tr['tgt']:,.2f}")
 
     # ---- the ENTER / DON'T ENTER message (same order as the Pine script)
     def guide(self, a):
@@ -1595,6 +1771,8 @@ class Bot:
                 why = f"Before {ef:%H:%M} - let the market settle"
             elif late or sqoff:
                 why = f"After {lt:%H:%M} - too late for a new trade"
+            elif day_stop(now.date(), self):
+                why = f"DAILY STOP: {day_stop(now.date(), self)} - no new trades today"
             elif not day_ok:
                 why = f"{self.losses} losing trades today - stop for today, protect your capital"
             elif (b == 1 and not self.cool("CE")) or (b == -1 and not self.cool("PE")):
@@ -1797,6 +1975,8 @@ class Bot:
         rs_now = tr["rs"] if tr else cur_rs
         rw = (abs(tr["tgt"] - tr["entry"]) if tr else cur_risk * CFG["RR"]) * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
         day_ok = self.losses < CFG["MAX_LOSSES_DAY"]
+        all_n, all_rs = day_totals(now_ist().date(), self)
+        stop_now = day_stop(now_ist().date(), self)
         t = now_ist().time()
         early = t < self.sess["entry_from"] and not self.demo
         sv, rv = a["sv"], a["rv"]
@@ -1821,12 +2001,15 @@ class Bot:
               "Equal" if a["adx"] >= CFG["ADX_MIN"] else f"No trend (ADX below {CFG['ADX_MIN']})"), col(info["dmi"])],
             ["ADX / losses today", f"{a['adx']:.0f} {'trending' if a['adx_ok'] else 'choppy'}  |  {self.losses} / {CFG['MAX_LOSSES_DAY']}",
              "up" if a["adx_ok"] and day_ok else "or"],
+            ["All symbols today", f"{all_n} / {CFG['MAX_LOSSES_ALL'] or '-'} losses  |  ₹{all_rs:+,.0f}"
+             + ("  DAILY STOP" if stop_now else ""), "dn" if stop_now else "w"],
             ["Trendlines", tl_txt, col(a["s_tl"])],
         ]
         right = [
             ["Status", f"Before {self.sess['entry_from']:%H:%M} - NO ENTRY" if early and not tr else self.status, "up" if tr and tr["side"] == "CE" else "dn" if tr else "w"],
             ["Entry (spot)", fmt(tr["entry"]) if tr else "-", "w"],
-            ["Stoploss (spot)", fmt(tr["sl"]) if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
+            ["Stoploss (spot)", (fmt(tr["sl"]) + (f"  trailing, locks ₹{tr['lock']:,.0f}" if tr.get("lock") is not None else ""))
+             if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
             ["Target (spot)", fmt(tr["tgt"]) if tr else "-", "up"],
             [f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']})", f"{rs_now:,.0f}  " + ("TOO HIGH - skip/reduce" if rs_now > CFG["MAX_RISK"] else "OK"),
              "dn" if rs_now > CFG["MAX_RISK"] else "up"],
@@ -2621,6 +2804,77 @@ def start_web():
             return jsonify({"error": "bad request"}), 400
         set_pause(body["on"], "dashboard")
         return jsonify({"paused": paused()})
+
+    @app.route("/api/paper/auto", methods=["POST"])
+    def paper_auto_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        if not body or not isinstance(body.get("on"), bool):
+            return jsonify({"error": "bad request"}), 400
+        set_paper_auto(body["on"], "dashboard")
+        return jsonify({"auto": paper_auto()})
+
+    def nse_open():
+        n = now_ist()
+        return n.weekday() < 5 and dt.time(9, 15) <= n.time() < dt.time(15, 30)
+
+    @app.route("/api/paper/stocks")
+    def paper_stocks():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        if not PAPER:
+            return send({"on": False})
+        return send(dict(PAPER.stock_view(lambda s: stock_scan.live_price(s + ".NS")), on=True, market=nse_open(),
+                         cost_pct=CFG["PAPER_STOCK_COST_PCT"]))
+
+    @app.route("/api/paper/stock/buy", methods=["POST"])
+    def paper_stock_buy():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        sym, qty = str((body or {}).get("sym", "")).upper(), (body or {}).get("qty")
+        if not body or not PAPER or not isinstance(qty, int) or isinstance(qty, bool) or not 1 <= qty <= 1_000_000:
+            return jsonify({"error": "Enter a whole number of shares."}), 400
+        names = STOCKS.all_names() if STOCKS else company_names()
+        if not re.fullmatch(r"[A-Z0-9&-]{1,20}", sym) or sym not in names:
+            return jsonify({"error": "No NSE share found."}), 400
+        if not nse_open():
+            return jsonify({"error": "NSE is closed. Paper stock trades work 09:15-15:30, Monday to Friday."}), 409
+        try:
+            px = stock_scan.live_price(sym + ".NS")
+        except Exception as e:  # noqa
+            log.warning("buy %s: %s", sym, e)
+            return jsonify({"error": "Couldn't get the price. Try again in a minute."}), 502
+        msg, err = PAPER.buy_stock(sym, names.get(sym, sym), qty, px)
+        if err:
+            return jsonify({"error": err}), 409
+        tg_text(msg)
+        return jsonify({"ok": True, "msg": re.sub("<[^>]+>", "", html.unescape(msg))})
+
+    @app.route("/api/paper/stock/sell", methods=["POST"])
+    def paper_stock_sell():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        sid = (body or {}).get("id")
+        if not body or not PAPER or not isinstance(sid, str):
+            return jsonify({"error": "bad request"}), 400
+        x = next((y for y in PAPER.stocks if y["id"] == sid and y["open"]), None)
+        if not x:
+            return jsonify({"error": "Already sold."}), 409
+        if not nse_open():
+            return jsonify({"error": "NSE is closed. Paper stock trades work 09:15-15:30, Monday to Friday."}), 409
+        try:
+            px = stock_scan.live_price(x["sym"] + ".NS")
+        except Exception as e:  # noqa
+            log.warning("sell %s: %s", x["sym"], e)
+            return jsonify({"error": "Couldn't get the price. Try again in a minute."}), 502
+        msg = PAPER.sell_stock(sid, px)
+        if not msg:
+            return jsonify({"error": "Already sold."}), 409
+        tg_text(msg)
+        return jsonify({"ok": True, "msg": re.sub("<[^>]+>", "", html.unescape(msg))})
 
     @app.route("/api/paper/sell", methods=["POST"])
     def paper_sell():

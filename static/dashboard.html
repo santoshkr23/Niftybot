@@ -93,6 +93,13 @@ button.card:hover{border-color:#2962ff}
 #sdx{background:#1c2130;width:44px;height:44px;padding:0;font-size:22px;line-height:1;flex:0 0 auto}
 #bPause{font-weight:600}
 .act{display:flex;justify-content:flex-end;margin-top:6px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.ctl .btn{min-height:42px;font-weight:600;background:#1c2130}
+.ctl .btn.on{background:#00a152;color:#fff}.ctl .btn.off{background:#e65100;color:#fff}
+.buy{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.buy input{width:110px;min-height:44px;padding:8px 10px;border-radius:6px;border:1px solid #3a4150;background:#171b23;color:#fff;font:16px system-ui,sans-serif}
+.buy .btn{background:#00a152;color:#fff;min-height:44px;font-weight:600}
+.buy .btn:disabled{background:#37474f}
 .act .btn{background:#b71c1c;color:#fff;min-height:40px;font-weight:600}
 .act .btn.gray{background:#37474f}
 .act .btn:disabled{background:#37474f;opacity:.8;cursor:default}
@@ -383,6 +390,11 @@ function renderPaper(p){
     tile(`All trades (${a.n})`, rs(a.pnl), pc(a.pnl)) + tile('Win rate', a.win_pct == null ? '-' : f(a.win_pct, 0) + '%') +
     tile('Average win', rs(a.avg_win), 'up') + tile('Average loss', rs(a.avg_loss), 'dn') +
     tile('Profit factor', f(a.pf)) + tile('Max drawdown', '₹' + f(a.dd, 0)) + '</div>';
+  const pz = last && last.paused;
+  h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
+       `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
+       `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>`;
+  h += '<div id="pstocks">' + (pStocksHtml || '') + '</div>';
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
     `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div>` +
@@ -515,6 +527,28 @@ $('bPause').onclick = async () => {
   finally { pauseBusy = false; }
 };
 
+// ---- paper: switches and stocks bought by hand
+let pStocksHtml = '', psAt = 0;
+async function loadPaperStocks(force){
+  if (!(isPhone() ? tab === 'paper' : ui.paper) || (!force && Date.now() - psAt < 30e3)) return;
+  psAt = Date.now();
+  let d;
+  try { d = await getJSON('/api/paper/stocks'); } catch (e) { return; }
+  if (!d.on) { pStocksHtml = ''; return; }
+  const m = v => v == null ? '-' : '₹' + f(v);
+  let h = '<h3>Stocks (bought by hand)</h3><div class="tiles">' + tile('Invested', '₹' + f(d.invested, 0)) +
+    tile('Open P&L', rs(d.unrealised), pc(d.unrealised)) + tile('Sold P&L', rs(d.realised), pc(d.realised)) + tile('Free cash', '₹' + f(d.free, 0)) + '</div>';
+  h += d.holdings.length ? '<div class="cards" style="margin-top:8px">' + d.holdings.map(x =>
+    `<div class="card"><div class="r"><b>${esc(x.qty)} × ${esc(x.sym)}</b><b class="${pc(x.pnl)}">${x.pnl == null ? '-' : rs(x.pnl)}</b></div>` +
+    `<div>Bought ${m(x.px_in)} · now ${m(x.px_now)} · ${esc(x.t.slice(5, 16).replace('T', ' '))}</div>` +
+    `<div class="act"><button class="btn" data-ssell="${esc(x.id)}" data-label="${esc(x.qty)} ${esc(x.sym)}">Sell</button></div></div>`).join('') + '</div>'
+    : '<div class="mu" style="margin-top:8px">No stocks held. Open a stock in the Stocks tab and use Paper buy.</div>';
+  h += d.sold.map(x => `<p>${esc(x.qty)} × ${esc(x.sym)}: <b class="${pc(x.pnl)}">${rs(x.pnl)}</b> <span class="mu">${m(x.px_in)} → ${m(x.px_out)}</span></p>`).join('');
+  h += `<p class="mu">Paper only, no real orders. Prices from Yahoo, can be a few minutes late. Charges ${d.cost_pct}% on buy and on sell. Buy and sell 09:15-15:30, Mon-Fri${d.market ? '' : ' (NSE is closed now)'}.</p>`;
+  if (h !== pStocksHtml) { pStocksHtml = h; const el = $('pstocks'); if (el) el.innerHTML = h; }
+}
+setInterval(loadPaperStocks, 5000);
+
 // ---- sell a paper trade by hand
 async function post(url, body){
   const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
@@ -524,6 +558,25 @@ async function post(url, body){
   return d;
 }
 $('paper').addEventListener('click', async e => {
+  const c = e.target.closest('[data-ctl]');
+  if (c) {
+    const pause = c.dataset.ctl === 'pause', on = pause ? !(last && last.paused) : !(last && last.paper && last.paper.auto);
+    if (!confirm(pause ? (on ? 'Pause new BUY calls?\n\nOpen trades still get SL, target and exit alerts.' : 'Start new BUY calls again?')
+                       : (on ? 'Start automatic paper trades again?' : 'Stop automatic paper trades?\n\nBUY calls still come, but no paper trade is opened. Open paper trades still exit.'))) return;
+    c.disabled = true;
+    try { await post(pause ? '/api/pause' : '/api/paper/auto', {on}); tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { c.disabled = false; }
+    return;
+  }
+  const s = e.target.closest('[data-ssell]');
+  if (s) {
+    if (!confirm(`Sell ${s.dataset.label} (paper) at the latest price?`)) return;
+    s.disabled = true; s.textContent = 'Selling…';
+    try { const d = await post('/api/paper/stock/sell', {id: s.dataset.ssell}); await loadPaperStocks(true); renderPaper(last && last.paper); alert(d.msg); }
+    catch (err) { if (err.message != 'login') { alert(err.message); s.disabled = false; s.textContent = 'Sell'; } }
+    return;
+  }
   const b = e.target.closest('[data-sell]');
   if (!b || b.disabled || !confirm(`Sell the paper trade ${b.dataset.label} now?\n\nIt sells at the next live price. Paper only, no real order.`)) return;
   b.disabled = true; b.textContent = 'Selling…';
@@ -619,7 +672,21 @@ async function openStock(s){
   img.alt = `${r.sym} daily chart`;
   img.onerror = () => img.replaceWith(Object.assign(document.createElement('p'), {className:'mu', textContent:"Couldn't load the chart."}));
   img.src = `/stock.png?sym=${encodeURIComponent(r.sym)}&d=${r.date}`;
-  $('sdb').append(img);
+  const buy = document.createElement('div');
+  buy.className = 'buy';
+  buy.innerHTML = `<b>Paper buy</b><input type="number" id="bqty" min="1" step="1" value="1" inputmode="numeric" aria-label="Number of shares">` +
+    `<button class="btn" id="bgo">Buy ${esc(r.sym)}</button><span class="mu" id="best">about ₹${f(r.price)} each (last close)</span>`;
+  $('sdb').append(buy, img);
+  $('bqty').oninput = () => { const q = +$('bqty').value; $('best').textContent = q >= 1 ? `about ₹${f(q * r.price, 0)} at the last close` : ''; };
+  $('bgo').onclick = async () => {
+    const qty = Number($('bqty').value);
+    if (!Number.isInteger(qty) || qty < 1) { alert('Enter a whole number of shares.'); return; }
+    if (!confirm(`Paper buy ${qty} ${r.sym} at the latest price?\n\nPaper only, no real order.`)) return;
+    $('bgo').disabled = true; $('bgo').textContent = 'Buying…';
+    try { const d = await post('/api/paper/stock/buy', {sym: r.sym, qty}); alert(d.msg); psAt = 0; }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { const g = $('bgo'); if (g) { g.disabled = false; g.textContent = `Buy ${r.sym}`; } }
+  };
 }
 
 const saved = store.get('sflt', {});

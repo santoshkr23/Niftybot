@@ -24,7 +24,16 @@ and is skipped in a choppy market. ADX and the sideways filter are slow to react
 For room to target it checks only the previous-day high/low and major psychological levels. It won't enter more than
 1.5 ATR from the line. The 2-losses-a-day limit still applies.
 
-Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades a day; no same-side trade for 10 candles after a loss.
+Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades a day per symbol; no same-side trade for
+10 candles after a loss.
+
+**Daily stop (all symbols together):** no new trade for the rest of the day after 3 losing trades or ₹5,000 lost
+(`MAX_LOSSES_ALL`, `MAX_LOSS_RS_DAY`; paper results when paper trading is on). Telegram says so once. Open trades still exit normally.
+
+**Trailing stop-loss** (`TRAIL=1`): when a trade's best profit reaches ₹2,000 the stop-loss moves to lock ₹500, ₹2,500 locks ₹750,
+₹3,000 locks ₹1,200 and ₹4,000 locks ₹3,000. Above that, every extra ₹500 of profit locks ₹500 more (₹5,000 locks ₹4,000).
+It never moves back. Profit is estimated as spot points × 0.5 delta × lot size, so the real option result can differ. The 2R target
+still applies. Change the steps with `TRAIL_STEPS` and `TRAIL_ROUND`.
 
 **Support/resistance:** swing highs and lows of the last 200 candles, previous-day high/low/close (PDH/PDL/PDC),
 psychological round numbers (Psy, ★ = major) and the opening range.
@@ -58,6 +67,11 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - **LTP** results use real option premiums (NIFTY, BANKNIFTY, FINNIFTY). **EST** results are spot points × 0.5 delta, without time
   decay or IV changes. Crude oil and SENSEX are always EST, so real results can be worse.
 - Includes charges (`PAPER_COST`) and slippage (`PAPER_SLIP`). If price jumps past the stop, the worse price is used.
+- **Auto paper trading** (Paper panel): **Stop auto paper trades** keeps the BUY / EXIT alerts but opens no paper trade;
+  **Start auto paper trades** turns it back on. The Paper panel also has the **Pause calls / Start calls** button.
+- **Stocks by hand:** open any NSE share in the Stocks tab, enter a quantity and press **Paper buy**. It fills at the latest Yahoo
+  price (can be a few minutes late), only 09:15-15:30 Mon-Fri, with `PAPER_STOCK_COST_PCT` charges on buy and sell (default 0.12%).
+  Holdings, open and sold P&L show in the Paper panel with a **Sell** button. It uses the same paper cash.
 - **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.

@@ -279,8 +279,8 @@ $('bLay').onclick = () => { const l = $('layers'); l.style.display = l.style.dis
 $('bBan').onclick = () => { ui.ban ^= 1; store.set('ui', ui); applyLayers(); };
 $('bInfo').onclick = () => { ui.info ^= 1; store.set('ui', ui); applyLayers(); };
 $('bScan').onclick = () => { ui.scan ^= 1; store.set('ui', ui); applyLayers(); };
-$('bStocks').onclick = () => { ui.stocks ^= 1; store.set('ui', ui); applyLayers(); };
-$('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); };
+$('bStocks').onclick = () => { ui.stocks ^= 1; store.set('ui', ui); applyLayers(); if (ui.stocks) $('stocks').scrollIntoView({behavior:'smooth'}); };
+$('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); if (ui.paper) $('paper').scrollIntoView({behavior:'smooth'}); };
 document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
   tab = b.dataset.tab; store.set('tab', tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
 });
@@ -336,7 +336,7 @@ function drawOverlays(s, force){
     segSeries.forEach(x => ch.removeSeries(x)); segSeries = []; segSig = ssig;
     if (lay.trades) s.segments.forEach(g => { const x = L({color:g.color, lineWidth:2, lineStyle:g.style}); x.setData(g.points); segSeries.push(x); });
   }
-  cs.setMarkers(lay.trades ? s.markers : s.markers.filter(m => m.text == 'TL break'));
+  cs.setMarkers(lay.trades ? s.markers : s.markers.filter(m => m.text == 'TL break'));     // "S2 …" = Strategy 2
   zones = lay.zones ? s.zones : [];
 }
 
@@ -411,7 +411,7 @@ function renderPaper(p){
   const grp = (title, rows) => rows.length ? `<h3>${title}</h3><div class="cards">` + rows.map(g =>
     `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
     `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>' : '';
-  h += grp('By setup', p.setups) + grp('By symbol', p.symbols);
+  h += grp('By strategy', p.strategies || []) + grp('By setup', p.setups) + grp('By symbol', p.symbols);
   h += '<h3>Latest closed trades</h3>' + (p.recent.length ? '<div class="cards">' + p.recent.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
     `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>' : none);

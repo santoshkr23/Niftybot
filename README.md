@@ -5,6 +5,19 @@ Server version of the "CE/PE Option Buying Helper v14" TradingView indicator. It
 in MCX hours 09:00–23:30/23:55), builds 5-minute candles, sends Telegram alerts with
 a chart picture and shows a TradingView-style web dashboard.
 
+## Strategy 2 (paper only, `STRATEGY2=1`; skips crude by default, `S2_SKIP=CRUDEOIL`)
+A second set of rules on the **15-minute chart**, run next to Strategy 1 (the rules below) on the same prices. Its Telegram messages
+start with **📗 STRATEGY 2**; Strategy 1's with **📘 STRATEGY 1**. It never places live orders.
+- **Pullback trigger (CE):** price above a rising 20 EMA and session VWAP, then a red pullback candle that holds above VWAP. Entry when
+  price breaks that candle's high; stop-loss = its low.
+- **MACD trigger (CE):** MACD crosses above its signal line, the next candle holds the cross, and entry comes in the candle after that
+  when price breaks the holding candle's high; stop-loss = the low of those two candles.
+- PE is the mirror. Target = 2 × the risk, then the trailing stop-loss. A trigger counts only during the next 15-minute candle.
+- Skipped when the stop is under 0.5 ATR(15m), the target over 3 ATR, the ATM option's IV above `S2_MAX_IV` or its bid-ask spread
+  above `S2_MAX_SPREAD_PCT`% (IV and spread only where NSE's option chain gives them), outside entry hours, while paused, after the
+  daily stop or after 2 losing Strategy 2 trades on that symbol.
+- The Paper panel and `/paper` show results **by strategy**.
+
 ## Signals
 BUY CE / BUY PE on 5-min candle close, 10:00–15:00 only, when:
 - **BIAS +5 or more out of 6 for CE, -5 or less for PE** (`BIAS_THR`): previous close, VWAP, EMA 9/21, opening range,
@@ -46,7 +59,10 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
 
 ## Telegram
 - BUY CE / BUY PE / EXIT / WAIT (before 10 AM) / trendline broken — each with a chart picture
-- **3-minute update** (`STATUS_SYMBOLS`): ENTER / DON'T ENTER + reason, market type, bias, PCR, support/resistance, psychological levels
+- **Fewer messages:** the status goes out only when the side or state changes (`STATUS_MODE=change`, at most every 15 min, never
+  when closed); "don't enter before 10:00" once a day; trendline breaks at most every 30 min; news only with new headlines; the
+  evening option message only when there's an idea; the paper summary once a day. BUY / EXIT / SL / target alerts are never held back.
+- **Status update** (`STATUS_SYMBOLS`): ENTER / DON'T ENTER + reason, market type, bias, PCR, support/resistance, psychological levels
 - **Expiry-day momentum alert** (after 12:30 on the index's expiry day): breaks the day's high or low with trend,
   and suggests the next out-of-the-money strike with its premium and the call/put OI walls.
   High risk: these options often expire worthless.

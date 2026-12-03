@@ -462,7 +462,8 @@ class OptionScanner:
                                    for x in s["ideas"]]
             s["sent"] = s["date"]
             write_json(self.path, s)
-            return self.message()
+            # no idea today: no message (/options still shows the result)
+            return self.message() if s["ideas"] else None
 
     def loop(self, send, at, now_fn, names_fn, paused=lambda: False):
         """Scan at startup, then every evening. Retries every 20 minutes until NSE's file is ready."""

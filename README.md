@@ -61,6 +61,26 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
 - **Share with others:** put several IDs in `TELEGRAM_CHAT_ID`, comma-separated, or add the bot to a Telegram group
   and add the group's ID (type `/id` in the group to see it).
 
+## Live trading with Zerodha or Dhan: REAL MONEY (off by default)
+**Read all of this before switching it on. Start with 1 lot. Not advice. You are responsible for every order.**
+
+1. Put `LIVE_BROKER=dhan` (with `DHAN_CLIENT_ID`, `DHAN_ACCESS_TOKEN`) or `LIVE_BROKER=zerodha` (with `KITE_API_KEY`,
+   `KITE_API_SECRET`) in `nifty-bot.env` and restart. Zerodha: set the app's redirect URL to `http://YOUR_SERVER:8080/kite/callback`
+   and press **Log in to Zerodha** in the dashboard every morning (the login ends at about 06:00).
+2. Many brokers now only accept API orders from a **registered static IP**: register your VPS's IP with the broker.
+3. In the dashboard's **Paper** tab, **Turn LIVE on** (you type `LIVE`). Each BUY call then shows **Place LIVE order** for
+   `LIVE_CONFIRM_SECONDS`. **Auto live on** (you type `AUTO`) places every BUY call by itself.
+4. Orders: index options only (NIFTY, BANKNIFTY, FINNIFTY, SENSEX), nearest expiry (the next one after 13:00 on expiry day),
+   strike nearest the price, `LIVE_LOTS` lots, intraday product, LIMIT price `LIVE_SLIP_PCT`% past the latest price. Not filled
+   in `LIVE_FILL_SECONDS` = cancelled. MCX crude stays paper-only until `LIVE_MCX=1` (check its lot rules with your broker first).
+5. Exits: whenever the bot exits (SL, target, trailing stop, bias flip, square-off, **Sell now**), it sells the live position too,
+   with up to `LIVE_EXIT_TRIES` tries. If it can't, Telegram says **LIVE EXIT NOT FILLED**: exit in your broker app.
+   **The broker holds no stop-loss order. If the bot, the server or the internet is down, your position is not protected.**
+6. Limits: `LIVE_MAX_TRADES_DAY`, `LIVE_MAX_LOSS_DAY`, `LIVE_MAX_ORDER_RS`, one position per index, nothing while calls are paused.
+   Expiry-day alerts and stock option ideas never trade live.
+7. Kill switches: **EXIT ALL LIVE** and **Turn LIVE off** in the dashboard, `/exitall` and `/liveoff` in your private Telegram chat.
+8. P&L shown is before brokerage and taxes. Positions closed in the broker app: press **Closed in app** so the bot stops tracking them.
+
 ## Paper trading (`PAPER=1`)
 Every BUY signal automatically becomes a simulated trade. **The bot has no broker connection and never places real orders.**
 - One open trade per symbol, with the same stop-loss, target and exits as the alerts. Skipped if there isn't enough cash.
@@ -149,7 +169,10 @@ Test with fake data: `venv/bin/python nifty_bot.py --test` (Telegram) or `DASH_P
 ## Notes
 - NSE often blocks servers outside India. Use an India (Mumbai) server location.
 - 5m and 15m history starts at about 60 days (Yahoo's limit) and grows as the bot saves candles.
-- **Crude oil is approximate:** MCX has no free live feed, so price = WTI crude (NYMEX) × USD/INR. It tracks MCX
+- **Crude oil:** by default price = WTI crude (NYMEX) × USD/INR, an estimate. MCX's own website blocks programs, so there's no free
+  direct MCX feed. With `MCX_FROM_BROKER=1` and `LIVE_BROKER` set (live trading can stay off), the chart uses the **real MCX crude futures** price from
+  your broker (front month; Dhan needs its Data API, Zerodha needs today's login). Older candles are scaled to the MCX level, so
+  the chart doesn't jump. The table's **Price source** row says which is used. Without a broker, price = WTI crude (NYMEX) × USD/INR. It tracks MCX
   closely, but not to the rupee. No option premiums or PCR for crude. Check the real price in your broker app before trading.
   Crude entries: 10:00–23:00, square-off 23:20.
 - SENSEX has no PCR and uses TWAP instead of VWAP, because NSE doesn't publish BSE data.

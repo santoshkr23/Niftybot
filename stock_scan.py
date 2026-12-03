@@ -301,6 +301,7 @@ class StockScanner:
         """Scan every stock. Returns False if one is already running or the data is not good enough."""
         if not self.busy.acquire(blocking=False):
             return False
+        self.problem = None
         try:
             lists = load_lists(self.dir)
             names = dict(lists["nifty200"])
@@ -309,8 +310,15 @@ class StockScanner:
             every = self.all_names()
             for x in self.extra:
                 names.setdefault(x, every.get(x, x))
-            idx = daily("^NSEI")
+            try:
+                idx = daily("^NSEI")
+            except requests.HTTPError as e:
+                code = e.response.status_code if e.response is not None else "?"
+                self.problem = (f"Yahoo refused the server (HTTP {code}). Yahoo often blocks data-centre IPs; "
+                                "search and the scan need Yahoo." if code in (401, 403, 429) else f"Yahoo error HTTP {code}")
+                return False
             if not idx or not names:
+                self.problem = "No NIFTY prices or stock list (Yahoo / NSE unreachable?)"
                 return False
             rows, failed = {}, []
             for sym, name in names.items():
@@ -333,14 +341,19 @@ class StockScanner:
                 time.sleep(pause)
             if len(rows) < 0.7 * len(names):         # Yahoo problem: keep the previous scan
                 log.warning("stock scan incomplete: %d of %d", len(rows), len(names))
+                self.problem = f"Only {len(rows)} of {len(names)} stocks loaded (Yahoo limits or blocks?)"
                 return False
             self.state = dict(self.state, date=idx[-1]["t"].isoformat(), rows=rows, failed=failed)
             write_json(self.path, self.state)
             return True
         except Exception as e:  # noqa
             log.warning("stock scan failed: %s", e)
+            self.problem = f"Scan failed: {type(e).__name__}: {str(e)[:120]}"
             return False
         finally:
+            self.state["last_try"] = time.strftime("%Y-%m-%d %H:%M")
+            self.state["last_problem"] = self.problem
+            write_json(self.path, self.state)
             self.busy.release()
 
     # ---- search: any NSE share
@@ -545,7 +558,8 @@ class StockScanner:
 
     def table(self):
         st = self.state
-        return {"date": st["date"], "busy": self.busy.locked(), "failed": st["failed"],
+        return {"date": st["date"], "busy": self.busy.locked(), "failed": st["failed"], "last_try": st.get("last_try"),
+                "problem": st.get("last_problem"),
                 "rows": [self.public(s, r) for s, r in st["rows"].items()]}
 
     def alert(self):

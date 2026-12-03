@@ -107,6 +107,13 @@ button.card:hover{border-color:#2962ff}
 #bPause.stop{background:#e65100;color:#fff}
 #sdlg img{display:block;width:100%;height:auto;margin-top:10px;border-radius:6px}
 #sdlg p{margin:8px 0;overflow-wrap:anywhere}
+#live{padding:12px;border-top:1px solid var(--line)}
+#live .lv{border:2px solid #d32f2f;border-radius:10px;padding:10px 12px;background:rgba(211,47,47,.06)}
+#live h2{margin:0 0 4px;font-size:16px;color:#ff8a80}
+#live .ctl .btn.danger{background:#b71c1c;color:#fff}
+#live .pend{border:2px solid #ffb300;border-radius:8px;padding:10px;margin-top:10px}
+#live .pend .btn{background:#d32f2f;color:#fff;min-height:48px;font-size:16px;font-weight:700}
+#live .logl{font-size:12px;color:var(--mu);margin:2px 0}
 #nav{display:none}
 /* phone (also phone held sideways): one screen per tab, tabs at the bottom */
 @media (max-width:900px),(max-height:500px){
@@ -136,9 +143,9 @@ button.card:hover{border-color:#2962ff}
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper,#stocks{display:none}
+  #wrap>*,#paper,#stocks,#live{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=stocks] #stocks{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=stocks] #stocks{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -162,7 +169,7 @@ button.card:hover{border-color:#2962ff}
 <body>
 <header>
   <div class="grp" id="syms"></div>
-  <span class="sym"><span id="syml">NIFTY</span> · <span id="tfl">5</span> · IDX</span>
+  <span class="sym"><span id="syml">NIFTY</span> · <span id="tfl">5</span> · <span id="srcl">IDX</span></span>
   <span class="ohlc" id="ohlc"></span>
   <span id="chg"></span>
   <div class="grp" id="tfs">
@@ -198,6 +205,7 @@ button.card:hover{border-color:#2962ff}
   <div id="sother"></div>
   <p class="mu">Chart screen only, not advice. Check results, debt and valuation before investing.</p>
 </section>
+<div id="live"></div>
 <div id="paper"></div>
 <dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
 <nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="stocks">Stocks</button><button data-tab="paper">Paper</button></nav>
@@ -252,7 +260,7 @@ function applyLayers(){
   [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
   $('rsi').classList.toggle('hide', !lay.rsi);
   const ph = isPhone();                 // on a phone the bottom tabs decide what is shown
-  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
+  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper], ['live', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
   document.body.dataset.tab = tab;
   document.querySelectorAll('#nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); });
   $('bPaper').classList.toggle('on', !!ui.paper); $('bStocks').classList.toggle('on', !!ui.stocks);
@@ -439,6 +447,8 @@ async function tick(force){
       applyLayers();
     }
     renderPaper(s.paper); showPause(s.paused);
+    $('srcl').textContent = s.src ? (s.src.startsWith('MCX') ? 'MCX' : 'EST') : 'IDX';
+    $('srcl').title = s.src || '';
     if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
     if (force || s.key !== fullKey) { if (!(await loadFull())) return; }
     if (s.live && lastBar && s.live.time >= lastBar.time) {
@@ -484,7 +494,8 @@ function renderStocks(){
   const d = sData;
   if (!d) return;
   if (!d.on) { $('sinfo').textContent = 'The stock scanner is off (STOCK_SCAN=0).'; $('sres').innerHTML = ''; return; }
-  $('sinfo').textContent = d.rows.length ? `${d.rows.length} scanned, prices from ${d.date}. 🛡 = defence` : d.busy ? 'First scan is running, about 3 minutes. Search already works.' : 'No scan yet. Search still works.';
+  $('sinfo').textContent = (d.rows.length ? `${d.rows.length} scanned, prices from ${d.date}. 🛡 = defence` : d.busy ? 'First scan is running, about 3 minutes. Search already works.' : 'No scan yet, so the filters have nothing to show.')
+    + (d.problem ? ` ⚠️ Last scan (${d.last_try}): ${d.problem}` : '');
   // the server also knows official names ("Limited", not "Ltd."), so its matches count too
   const hits = sHit.q === $('sq').value.trim() ? sHit.syms : new Set();
   const words = $('sq').value.toLowerCase().split(/\s+/).filter(Boolean), g = $('sg').value, p = $('sp').value, t = +$('st').value;
@@ -526,6 +537,68 @@ $('bPause').onclick = async () => {
   } catch (e) { alert("Couldn't change it. Check your connection and try again."); }
   finally { pauseBusy = false; }
 };
+
+// ---- LIVE trading (real money)
+let lvAt = 0, lvHtml = '';
+async function loadLive(force){
+  if (!(isPhone() ? tab === 'paper' : ui.paper) || (!force && Date.now() - lvAt < 5e3)) return;
+  lvAt = Date.now();
+  let d;
+  try { d = await getJSON('/api/live'); } catch (e) { return; }
+  const m = v => v == null ? '-' : '₹' + f(v);
+  let h = '<div class="lv"><h2>🔴 LIVE TRADING: real money</h2>';
+  if (!d.broker) {
+    h += '<div class="mu">Not set up. Add <b>LIVE_BROKER=dhan</b> or <b>zerodha</b> and its keys to nifty-bot.env, then restart. See the README.</div></div>';
+  } else {
+    h += `<div>${esc(d.broker)}: <b class="${d.status.startsWith('connected') ? 'up' : 'dn'}">${esc(d.status)}</b></div>`;
+    if (d.login && !d.kite_ok) h += `<p><a class="btn" style="background:#2962ff;color:#fff;display:inline-block" href="/kite/login">Log in to Zerodha for today</a></p>`;
+    h += `<div class="ctl"><button class="btn ${d.on ? 'off' : 'on'}" data-live="on">${d.on ? '⏸ Turn LIVE off' : '▶ Turn LIVE on'}</button>` +
+         `<button class="btn ${d.auto ? 'off' : 'on'}" data-live="auto" ${d.on ? '' : 'disabled'}>${d.auto ? '⏸ Auto live off' : '▶ Auto live on'}</button>` +
+         `<button class="btn danger" data-live="exitall">EXIT ALL LIVE</button></div>`;
+    h += `<p>Live is <b class="${d.on ? 'dn' : 'mu'}">${d.on ? (d.auto ? 'ON, AUTO: BUY calls place real orders' : 'ON, MANUAL: you confirm each order') : 'OFF'}</b>` +
+         ` · today ${d.today.trades} trades, <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b>${d.mcx ? '' : ' · crude: paper only'}</p>`;
+    if (d.pending) {
+      const left = Math.max(0, Math.round((new Date(d.pending.until) - new Date()) / 1000));
+      h += `<div class="pend"><b>${esc(d.pending.sym)} BUY ${esc(d.pending.side)}</b> · ${esc(d.pending.why)} · spot SL ${m(d.pending.sl)} · target ${m(d.pending.tgt)}` +
+           `<div class="act"><button class="btn" data-live="place">Place LIVE order (${left}s)</button></div></div>`;
+    }
+    h += d.open.length ? '<div class="cards" style="margin-top:8px">' + d.open.map(p =>
+      `<div class="card"><div class="r"><b>${esc(p.qty)} × ${esc(p.inst.label)}</b><b>bought ${m(p.avg_in)}</b></div>` +
+      `<div>Spot SL ${m(p.sl)} · target ${m(p.tgt)} · ${esc(p.t.slice(11, 16))}${p.sold_part ? ' · ⚠️ part sold, rest NOT filled' : ''}</div>` +
+      `<div class="act" style="gap:8px"><button class="btn gray" data-live="forget" data-id="${esc(p.id)}">Closed in app</button>` +
+      `<button class="btn" data-live="exit" data-id="${esc(p.id)}">Exit now</button></div></div>`).join('') + '</div>' : '<p class="mu">No open live positions.</p>';
+    h += d.closed.map(p => `<p>${esc(p.qty)} × ${esc(p.inst.label)}: <b class="${pc(p.pnl)}">${rs(p.pnl)}</b> <span class="mu">${esc(p.exit_why || '')}</span></p>`).join('');
+    h += d.log.map(x => `<div class="logl">${esc(x.t.slice(11, 16))} ${esc(x.text.replace(/<[^>]+>/g, ''))}</div>`).join('');
+    h += '<p class="mu">Orders are LIMIT orders a little past the latest price. The bot exits by sending a sell order: if the bot or server is down, positions are NOT protected. Keep your broker app open. Not advice.</p></div>';
+  }
+  if (h !== lvHtml) { lvHtml = h; $('live').innerHTML = h; }
+}
+setInterval(loadLive, 2000);
+$('live').addEventListener('click', async e => {
+  const b = e.target.closest('[data-live]');
+  if (!b || b.disabled) return;
+  const a = b.dataset.live, cur = (lvHtml.match(/Live is <b[^>]*>([^<]*)</) || [])[1] || '';
+  const isOn = cur.startsWith('ON'), isAuto = cur.includes('AUTO');
+  let url, body;
+  if (a === 'on') {
+    if (isOn) { if (!confirm('Turn LIVE trading OFF?\n\nOpen live positions are still exited by the bot.')) return; url = '/api/live/set'; body = {on: false}; }
+    else { const w = prompt('REAL MONEY. Turn LIVE trading on?\nEach BUY call will wait for you to press Place LIVE order.\n\nType LIVE to confirm:'); if (w !== 'LIVE') return; url = '/api/live/set'; body = {on: true, confirm: 'LIVE'}; }
+  } else if (a === 'auto') {
+    if (isAuto) { url = '/api/live/set'; body = {auto: false}; }
+    else { const w = prompt('REAL MONEY, NO CONFIRMATION. Every BUY call will place a real order by itself.\n\nType AUTO to confirm:'); if (w !== 'AUTO') return; url = '/api/live/set'; body = {auto: true, confirm: 'AUTO'}; }
+  } else if (a === 'place') {
+    if (!confirm('Place a REAL order now?')) return; url = '/api/live/place'; body = {};
+  } else if (a === 'exit') {
+    if (!confirm('Sell this LIVE position now?')) return; url = '/api/live/exit'; body = {id: b.dataset.id};
+  } else if (a === 'forget') {
+    if (!confirm('Only if you already closed it in your broker app: stop tracking this position?')) return; url = '/api/live/forget'; body = {id: b.dataset.id};
+  } else if (a === 'exitall') {
+    if (!confirm('SELL EVERY LIVE POSITION NOW?')) return; url = '/api/live/exitall'; body = {};
+  }
+  b.disabled = true;
+  try { await post(url, body); } catch (err) { if (err.message != 'login') alert(err.message); }
+  finally { b.disabled = false; loadLive(true); }
+});
 
 // ---- paper: switches and stocks bought by hand
 let pStocksHtml = '', psAt = 0;

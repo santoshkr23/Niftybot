@@ -34,6 +34,7 @@ import time
 
 import requests
 
+import broker
 import stock_options
 import stock_scan
 
@@ -105,6 +106,21 @@ CFG = {
     "PSY_STEP": 100, "PSY_MAJOR": 500,
     "ENTRY_FROM": dt.time(10, 0), "ENTRY_TO": dt.time(15, 0), "LATE_FROM": dt.time(15, 0),
     "SQUARE_OFF": dt.time(15, 15),
+    # ---- LIVE trading, REAL MONEY (off unless LIVE_BROKER is set and switched on in the dashboard)
+    "LIVE_BROKER": E("LIVE_BROKER", "").strip().lower(),    # dhan or zerodha
+    "DHAN_CLIENT_ID": E("DHAN_CLIENT_ID", ""), "DHAN_ACCESS_TOKEN": E("DHAN_ACCESS_TOKEN", ""),
+    "KITE_API_KEY": E("KITE_API_KEY", ""), "KITE_API_SECRET": E("KITE_API_SECRET", ""),
+    "LIVE_LOTS": int(E("LIVE_LOTS", "1")),
+    "LIVE_SLIP_PCT": float(E("LIVE_SLIP_PCT", "2")),        # limit price this far past the latest price
+    "LIVE_FILL_SECONDS": int(E("LIVE_FILL_SECONDS", "15")), # then the rest is cancelled
+    "LIVE_EXIT_TRIES": int(E("LIVE_EXIT_TRIES", "3")),
+    "LIVE_MAX_TRADES_DAY": int(E("LIVE_MAX_TRADES_DAY", "5")),
+    "LIVE_MAX_LOSS_DAY": float(E("LIVE_MAX_LOSS_DAY", "5000")),
+    "LIVE_MAX_ORDER_RS": float(E("LIVE_MAX_ORDER_RS", "50000")),
+    "LIVE_CONFIRM_SECONDS": int(E("LIVE_CONFIRM_SECONDS", "120")),
+    "LIVE_MCX": E("LIVE_MCX", "0") == "1",
+    # crude chart from your broker's MCX futures price (1) or the WTI x USD/INR estimate (0)
+    "MCX_FROM_BROKER": E("MCX_FROM_BROKER", "0") == "1",
     "MAX_LOSSES_DAY": 2,                                     # per symbol
     # all symbols together: no new trade today after this many losing trades or this much lost (0 = off)
     "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "3")),
@@ -323,8 +339,12 @@ def yahoo_rows(df, sess, rates=None, finished=True, tf=5):
     return out
 
 
+def candle_path(name, mcx=False):
+    return os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}{'_mcx' if mcx else ''}.csv")
+
+
 def load_history(name, ticker, fx=None, sess=None):
-    """Last 60 days of 5-min candles (Yahoo) merged with our own saved candles."""
+    """Last 60 days of 5-min candles (Yahoo) merged with our own saved candles (real MCX candles win)."""
     sess = sess or SESS_EQ
     out = {}
     try:
@@ -334,13 +354,16 @@ def load_history(name, ticker, fx=None, sess=None):
         log.info("%s: loaded %d candles from Yahoo", name, len(out))
     except Exception as e:  # noqa
         log.warning("%s: Yahoo history failed: %s", name, e)
-    path = os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}.csv")
-    if os.path.exists(path):
-        with open(path) as f:
-            for r in csv.DictReader(f):
-                t = dt.datetime.fromisoformat(r["t"])
-                out[t] = {"t": t, "o": float(r["o"]), "h": float(r["h"]), "l": float(r["l"]),
-                          "c": float(r["c"]), "vw": float(r["vw"]) if r["vw"] else None}
+    for mcx in (False, True):
+        path = candle_path(name, mcx)
+        if os.path.exists(path):
+            with open(path) as f:
+                for r in csv.DictReader(f):
+                    t = dt.datetime.fromisoformat(r["t"])
+                    out[t] = {"t": t, "o": float(r["o"]), "h": float(r["h"]), "l": float(r["l"]),
+                              "c": float(r["c"]), "vw": float(r["vw"]) if r["vw"] else None}
+                    if mcx:
+                        out[t]["src"] = "mcx"
     return [out[k] for k in sorted(out)]
 
 
@@ -357,7 +380,7 @@ def load_hourly(ticker, fx=None, sess=None):
 
 
 def save_candle(name, c):
-    path = os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}.csv")
+    path = candle_path(name, c.get("src") == "mcx")
     new = not os.path.exists(path)
     with open(path, "a", newline="") as f:
         w = csv.writer(f)
@@ -1247,6 +1270,7 @@ BOTS = {}
 PAPER = None               # simulated account (None = off)
 STOCKS = None              # long-term stock screener (None = off)
 OPTIONS = None             # stock option ideas, paper test (None = off)
+LIVE = None                # real orders through the broker (None = not set up)
 
 
 class Paper:
@@ -1549,6 +1573,8 @@ class Bot:
         self.pcr, self.chain, self.expiry, self.spot = None, {}, None, None
         self.chain_t = 0           # when the option chain was last updated
         self.sell_req = None       # entry time of the trade the user asked to sell (done at the next price)
+        self.mcx_ratio = None      # crude: MCX price / (WTI x USD/INR), once the broker gives an MCX price
+        self.src = "WTI × USD/INR (estimate)" if name == "CRUDEOIL" else None
         self.paper = None          # simulated account, shared by all bots
         self.cur = None
         self.lock = threading.Lock()
@@ -1626,6 +1652,8 @@ class Bot:
             self.trades.append(self.trade)
             self.status = f"{side} running ({a['why_' + lo]})"
             self.signal_now = side
+            if LIVE and notify and not self.demo:
+                LIVE.on_signal(self, self.trade)
             note = self.paper.open(self, self.trade) if self.paper and paper_auto() else \
                 ("📝 Paper: not taken, auto paper trading is off" if self.paper else "")
             events.append(self.entry_msg(a) + ("\n" + note if note else ""))
@@ -1677,6 +1705,8 @@ class Bot:
         self.status = {"Stoploss hit": f"{tr['side']} STOPLOSS HIT", "Target hit": f"{tr['side']} TARGET HIT",
                        "Square-off time": f"{tr['side']} closed at square-off"}.get(why, f"{tr['side']} EXIT - {why}")
         icon = "✅" if pts >= 0 else "❌"
+        if LIVE and not self.demo:
+            LIVE.on_exit(self.name, why)
         # an old candle must not be priced with today's option premium
         live = live and tr["exit_t"].date() == now_ist().date()
         note = self.paper.close(self, px if fill is None else fill, why, tr["exit_t"], live) if self.paper else ""
@@ -1723,6 +1753,27 @@ class Bot:
             msg = self.trail(tr, hi if tr["side"] == "CE" else lo)
         if msg and not self.demo:
             tg_text(msg)
+
+    def to_mcx(self, ratio, label):
+        """Move everything still at the WTI x USD/INR level onto the MCX level, once (so the chart doesn't jump)."""
+        k = lambda v: None if v is None else v * ratio
+        with self.lock:
+            for c in self.cs + ([self.cur] if self.cur else []) + self.old60:
+                if c.get("src") != "mcx":
+                    c["o"], c["h"], c["l"], c["c"] = k(c["o"]), k(c["h"]), k(c["l"]), k(c["c"])
+            for tr in self.trades:
+                for f in ("entry", "sl", "tgt", "best", "exit_px"):
+                    if tr.get(f) is not None:
+                        tr[f] = k(tr[f])
+            if self.paper:
+                with self.paper.lock:
+                    x = self.paper.find(self.name)
+                    if x:
+                        x["spot_in"], x["sl"], x["tgt"] = k(x["spot_in"]), k(x["sl"]), k(x["tgt"])
+                        self.paper.save()
+            self.mcx_ratio, self.src = ratio, f"MCX {label} (live from broker)"
+            self.vcache.clear()
+        log.info("%s: now on MCX prices (%s), older candles x %.4f", self.name, label, ratio)
 
     def trail(self, tr, best):
         """Move the stop-loss up (CE) / down (PE) when the best profit reaches a step. Returns the message or None."""
@@ -1959,7 +2010,7 @@ class Bot:
                 "banner": {"state": st, "msg": msg, "why": why, "signal": self.signal_now,
                            "market": f"MARKET: {a['reg_txt']}   ({a['reg_det']})", "regime": a["regime"],
                            "four": self.four_text(a, with_pcr=False), "sug4": a["sug4"]},
-                "spot": self.spot or a["price"], "chg": r2(a["chg"]), "updated": now_ist().strftime("%d-%b %H:%M:%S"),
+                "src": self.src, "spot": self.spot or a["price"], "chg": r2(a["chg"]), "updated": now_ist().strftime("%d-%b %H:%M:%S"),
                 "table": self.table_rows(a), "scanner": self.scanner_table(self.a)}
 
     def table_rows(self, a):
@@ -2018,6 +2069,7 @@ class Bot:
             ["Resistance", fmt(a["res"]), "dn"],
             ["Support", fmt(a["sup"]), "up"],
             ["Psychology", f"{a['psy_below']:,.0f} / {a['psy_above']:,.0f}", "nt"],
+            *([["Price source", self.src, "up" if self.mcx_ratio and self.src.startswith("MCX") else "or"]] if self.src else []),
             ["Entry rule", f"DON'T ENTER BEFORE {self.sess['entry_from']:%H:%M} - wait" if early
              else f"After {self.sess['entry_from']:%H:%M} - entries allowed", "or" if early else "up"],
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
@@ -2389,6 +2441,7 @@ HELP = ("🤖 <b>Commands</b>\n"
         "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
         "/paper - paper trading results\n"
         "/pause - stop new BUY calls (owner only); /resume - start them again\n"
+        "/liveoff - switch live trading off; /exitall - sell every live position (owner only)\n"
         "/stocks - NIFTY 200 long-term chart setups\n"
         "/defence - all defence stocks\n"
         "/stock HAL or /stock tata motors - any NSE share with its daily chart\n"
@@ -2454,6 +2507,17 @@ def handle_command(text, chat=None):
     elif cmd in ("options", "optresults"):
         tg_text("Stock option ideas are off (OPT_SCAN=0)." if not OPTIONS else
                 OPTIONS.message() if cmd == "options" else OPTIONS.results_message(), chat)
+    elif cmd in ("liveoff", "exitall"):
+        ids = chat_ids()
+        if chat is not None and (not ids or str(chat) != ids[0]):
+            tg_text("Only the owner can do this, from their private chat with the bot.", chat)
+        elif not LIVE or not LIVE.broker:
+            tg_text("Live trading isn't set up.", chat)
+        elif cmd == "liveoff":
+            LIVE.set(on=False, who="Telegram")
+        else:
+            n = LIVE.exit_all("/exitall from Telegram")
+            tg_text(f"Selling {n} live position(s) now." if n else "No open live positions.", chat)
     elif cmd in ("pause", "resume"):
         ids = chat_ids()
         if chat is not None and (not ids or str(chat) != ids[0]):
@@ -2557,6 +2621,8 @@ class Feed:
                 bot.on_close(notify=False, enter=False)     # the last candle is old: never enter on it
             if bot.paper:
                 bot.paper.restore(bot)
+        if LIVE:
+            LIVE.restore(self.bots)
 
     def mcx_loop(self, bot):
         """Crude oil: MCX hours 09:00-23:30/23:55, price = WTI (Yahoo) x USD/INR, every 5 s."""
@@ -2583,13 +2649,25 @@ class Feed:
                     time.sleep(30)
                     continue
                 if not was_open:
-                    tg_text(f"📡 {bot.name} started {now:%d-%b %H:%M} IST (MCX hours, price = WTI x USD/INR)")
+                    tg_text(f"📡 {bot.name} started {now:%d-%b %H:%M} IST (MCX hours, price: "
+                            f"{'MCX futures from your broker' if CFG['MCX_FROM_BROKER'] and LIVE and LIVE.broker else 'WTI x USD/INR estimate'})")
                     was_open = True
                 if t0 - fx[0] >= 300 or fx[1] is None:
                     fx = (t0, yahoo_last(bot.inst["fx"]) or fx[1])
                 usd = yahoo_last(bot.inst["yahoo"])
-                if usd and fx[1]:
-                    self.push(bot, usd * fx[1], now, None)
+                est = usd * fx[1] if usd and fx[1] else None
+                mcx = self.mcx_price(bot)
+                if mcx and est and bot.mcx_ratio is None:
+                    ratio = mcx[0] / est
+                    if 0.8 < ratio < 1.25:                # a wild ratio means a wrong contract or price: ignore it
+                        bot.to_mcx(ratio, mcx[1])
+                    else:
+                        log.warning("MCX price %.1f vs estimate %.1f looks wrong, not used", mcx[0], est)
+                        mcx = None
+                if mcx and bot.mcx_ratio:
+                    self.push(bot, mcx[0], now, None, src="mcx")
+                elif est:
+                    self.push(bot, est * (bot.mcx_ratio or 1), now, None, src="est")
                 if bot.name in CFG["STATUS_SYMBOLS"] and bot.a and t0 - bot.last_status >= CFG["STATUS_MINUTES"] * 60:
                     bot.send_status()
                     bot.last_status = t0
@@ -2597,7 +2675,25 @@ class Feed:
                 log.warning("%s loop: %s", bot.name, e)
             time.sleep(5)
 
-    def push(self, bot, px, now, basis):
+    def mcx_price(self, bot):
+        """(price, contract) from the broker, or None. After a failure, waits a minute before asking again."""
+        if not (CFG["MCX_FROM_BROKER"] and LIVE and LIVE.broker) or time.time() < getattr(self, "mcx_wait", 0):
+            return None
+        try:
+            got = LIVE.mcx_ltp()
+            if bot.mcx_ratio:                        # back on real MCX prices after a failure
+                bot.src = f"MCX {got[1]} (live from broker)"
+            return got
+        except Exception as e:  # noqa
+            self.mcx_wait = time.time() + 60
+            if time.time() - getattr(self, "mcx_warned", 0) > 600:
+                self.mcx_warned = time.time()
+                log.warning("MCX price from broker failed, using the estimate: %s", e)
+            if bot.mcx_ratio:
+                bot.src = "WTI × USD/INR scaled to MCX (broker price unavailable)"
+            return None
+
+    def push(self, bot, px, now, basis, src=None):
         tf = CFG["TF_MIN"]
         bot.spot = px
         start = dt.datetime.combine(now.date(), bot.sess["open"])
@@ -2613,8 +2709,12 @@ class Feed:
                 save_candle(bot.name, done)
                 bot.on_close()
             bot.cur = {"t": b, "o": px, "h": px, "l": px, "c": px, "vw": None}
+            if src:
+                bot.cur["src"] = src
         else:
             bot.cur["h"], bot.cur["l"], bot.cur["c"] = max(bot.cur["h"], px), min(bot.cur["l"], px), px
+            if src and bot.cur.get("src") != src:
+                bot.cur["src"] = "est"                      # a mixed candle isn't a pure MCX candle
         if basis:
             bot.cur["vw"] = basis[1] - basis[0]          # futures VWAP moved onto spot
         bot.on_tick(px, t=bot.cur["t"])
@@ -2805,6 +2905,77 @@ def start_web():
         set_pause(body["on"], "dashboard")
         return jsonify({"paused": paused()})
 
+    @app.route("/api/live")
+    def live_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        return send(LIVE.view() if LIVE else {"broker": None})
+
+    def live_do(fn):
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        if body is None or not LIVE:
+            return jsonify({"error": "bad request" if body is None else "Live trading isn't set up."}), 400
+        try:
+            return jsonify(dict(ok=True, **(fn(body) or {})))
+        except broker.BrokerError as e:
+            return jsonify({"error": str(e)}), 409
+
+    @app.route("/api/live/set", methods=["POST"])
+    def live_set():
+        def go(b):
+            on, auto = b.get("on"), b.get("auto")
+            if (on is not None and not isinstance(on, bool)) or (auto is not None and not isinstance(auto, bool)) or (on is None and auto is None):
+                raise broker.BrokerError("bad request")
+            # turning on needs the word typed in the dashboard, so a slip of the finger can't start real trading
+            if (on or auto) and b.get("confirm") != ("AUTO" if auto else "LIVE"):
+                raise broker.BrokerError("Not confirmed")
+            LIVE.set(on=on, auto=auto)
+        return live_do(go)
+
+    @app.route("/api/live/place", methods=["POST"])
+    def live_place():
+        return live_do(lambda b: LIVE.place_pending(BOTS.get))
+
+    @app.route("/api/live/exit", methods=["POST"])
+    def live_exit():
+        return live_do(lambda b: LIVE.exit_now(str(b.get("id"))))
+
+    @app.route("/api/live/forget", methods=["POST"])
+    def live_forget():
+        return live_do(lambda b: LIVE.forget(str(b.get("id"))))
+
+    @app.route("/api/live/exitall", methods=["POST"])
+    def live_exitall():
+        return live_do(lambda b: {"n": LIVE.exit_all()})
+
+    @app.route("/kite/login")
+    def kite_login():
+        if not ok():
+            return redirect("/login")
+        if not LIVE or not isinstance(LIVE.broker, broker.Kite):
+            return "Zerodha isn't set up (LIVE_BROKER=zerodha).", 400
+        return redirect(LIVE.broker.login_url())
+
+    @app.route("/kite/callback")
+    def kite_callback():
+        if not ok():                                  # only your logged-in dashboard can save a Zerodha login
+            return redirect("/login")
+        if not LIVE or not isinstance(LIVE.broker, broker.Kite):
+            return "Zerodha isn't set up.", 400
+        tok = request.args.get("request_token", "")
+        if request.args.get("status") != "success" or not re.fullmatch(r"[A-Za-z0-9]{6,64}", tok):
+            return "Zerodha login was cancelled or failed.", 400
+        try:
+            LIVE.broker.finish_login(tok)
+        except Exception as e:  # noqa
+            log.warning("kite login: %s", e)
+            return "Zerodha login failed. Check KITE_API_SECRET and try again.", 502
+        LIVE.status_t = 0
+        LIVE.note("Zerodha login done for today (lasts until about 06:00).", alert=False)
+        return redirect("/")
+
     @app.route("/api/paper/auto", methods=["POST"])
     def paper_auto_api():
         if not ok():
@@ -2993,6 +3164,10 @@ if __name__ == "__main__":
             PAPER = Paper(os.path.join(CFG["DATA_DIR"], "paper.json"))
         if CFG["STOCK_SCAN"]:
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
+        if CFG["LIVE_BROKER"]:
+            LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
+            if LIVE.state["on"]:
+                tg_text(f"🔴 Bot started with LIVE TRADING ON ({'auto' if LIVE.state['auto'] else 'manual'}) via {LIVE.broker.name}")
         if CFG["OPT_SCAN"]:
             OPTIONS = make_options()
             OPTIONS.nse = NSE()

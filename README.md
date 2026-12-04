@@ -5,6 +5,27 @@ Server version of the "CE/PE Option Buying Helper v14" TradingView indicator. It
 in MCX hours 09:00–23:30/23:55), builds 5-minute candles, sends Telegram alerts with
 a chart picture and shows a TradingView-style web dashboard.
 
+## Strategy 1: day-high / day-low fake-out re-entry (`DH_RULE=1`)
+- A candle goes above the day's high but closes back below it (a fake-out): **no entry on that candle**.
+- In the next `DH_BARS` (3) candles, after 10:00: **BUY CE** when price gets back above VWAP and EMA 9/21 (Buy 1); if it is
+  already above them, when it breaks the day high again (Buy 2). One trade only: no second buy while the first runs.
+- Stop-loss = low of the fake-out candle (and any lower low before the entry). Skipped if 1 lot would risk more than `DH_MAX_RISK`.
+- PE is the mirror (a poke below the day low that closes back above it). Volume is checked only where the feed has volume
+  (index candles have none).
+
+## Exits for all trades (`EXIT_MODE=trail`)
+- No fixed target: the 1:2 level is shown, but the trade is not closed there.
+- Once the trade has moved 1 × its risk, the stop trails under the lowest low of the last 3 candles (CE; over the highest high for PE).
+- When price runs `STRETCH_ATR` (3) ATR past VWAP, the stop locks 90% of the open profit.
+- **Resistance of the last 2 days** (`BOOK_LEVELS=1`): a CE books 100% at the high of 2 days ago (where the earlier fall
+  started) if it is above the entry; when price passes yesterday's high it does not sell, the stop just trails under the last
+  2 candles. PE uses the lows. After a winning exit a fresh entry may come again.
+- The ₹ steps of `TRAIL_STEPS` still apply; the tightest stop wins. `EXIT_MODE=target` brings back the old exit at 1:2.
+
+## Buy from the chart (paper)
+**Buy CE / Buy PE** in the chart header opens a paper trade in the ATM option at the latest price. Stop-loss 1.5 ATR away, then it
+trails like the strategies. It is filed as "Manual (chart)", one per symbol at a time; sell it from the Paper panel.
+
 ## Strategy 2 (paper only, `STRATEGY2=1`; skips crude by default, `S2_SKIP=CRUDEOIL`)
 A second set of rules on the **15-minute chart**, run next to Strategy 1 (the rules below) on the same prices. Its Telegram messages
 start with **📗 STRATEGY 2**; Strategy 1's with **📘 STRATEGY 1**. It never places live orders.

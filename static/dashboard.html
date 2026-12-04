@@ -92,6 +92,7 @@ button.card:hover{border-color:#2962ff}
 #sdlg .top b{font-size:17px;color:#fff}
 #sdx{background:#1c2130;width:44px;height:44px;padding:0;font-size:22px;line-height:1;flex:0 0 auto}
 #bPause{font-weight:600}
+#gBuy .btn{font-weight:700;color:#fff}#gBuy .bce{background:#00a152}#gBuy .bpe{background:#d32f2f}#gBuy .btn:disabled{opacity:.6}
 .act{display:flex;justify-content:flex-end;margin-top:6px}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .ctl .btn{min-height:42px;font-weight:600;background:#1c2130}
@@ -123,7 +124,8 @@ button.card:hover{border-color:#2962ff}
   #syms::-webkit-scrollbar{display:none}
   #syms .btn{flex:1 0 auto}
   .btn{min-height:40px;padding:8px 9px}
-  body:not([data-tab=chart]) :is(#tfs,#gLay,#gFit,.ohlc){display:none}
+  body:not([data-tab=chart]) :is(#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none}
+  #gBuy{order:3}
   .sym,.sp,#bBan,#bInfo,#bScan,#bPaper,#bStocks{display:none}
   #chg{font-size:15px;width:calc(100% - 70px)}
   header a{order:0!important;margin-left:auto}
@@ -179,6 +181,7 @@ button.card:hover{border-color:#2962ff}
     <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><button class="btn" id="bStocks">Stocks</button><button class="btn" id="bPaper">Paper</button><button class="btn" id="bLay">Layers ▾</button>
   </div>
   <div class="grp" id="gFit"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
+  <div class="grp" id="gBuy"><button class="btn bce" data-buy="CE" title="Paper trade: buy the ATM call now">Buy CE</button><button class="btn bpe" data-buy="PE" title="Paper trade: buy the ATM put now">Buy PE</button></div>
   <span class="sp"></span><button class="btn" id="bPause" hidden></button><span class="mu" id="upd"></span><a href="/logout">Logout</a>
 </header>
 <div id="layers"></div>
@@ -402,6 +405,11 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>`;
+  const sw = (window.stNow && window.stNow.strategies) || {1: true, 2: true, s2_ready: true, s2_skip: []};
+  const sbtn = n => (n == 2 && !sw.s2_ready) ? `<button class="btn" disabled title="Set STRATEGY2=1 in nifty-bot.env">📗 Strategy 2: off in settings</button>`
+    : `<button class="btn ${sw[n] ? 'on' : 'off'}" data-strat="${n}" title="${sw[n] ? 'Click to stop new entries from this strategy' : 'Click to start this strategy again'}">${n == 1 ? '📘' : '📗'} Strategy ${n}: ${sw[n] ? 'ON' : 'OFF'}</button>`;
+  h += `<div class="ctl">${sbtn(1)}${sbtn(2)}<span class="mu" style="align-self:center">Off = no new entries from it; open trades still exit.` +
+       `${sw.s2_ready && sw.s2_skip && sw.s2_skip.length ? ` Strategy 2 skips ${esc(sw.s2_skip.join(', '))}.` : ''}</span></div>`;
   h += '<div id="pstocks">' + (pStocksHtml || '') + '</div>';
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
@@ -446,7 +454,7 @@ async function tick(force){
       document.querySelectorAll('#syms .btn').forEach(b => b.onclick = () => { sym = b.dataset.s; store.set('sym', sym); fullKey = null; last = null; applyLayers(); tick(true); });
       applyLayers();
     }
-    renderPaper(s.paper); showPause(s.paused);
+    window.stNow = s; renderPaper(s.paper); showPause(s.paused);
     $('srcl').textContent = s.src ? (s.src.startsWith('MCX') ? 'MCX' : 'EST') : 'IDX';
     $('srcl').title = s.src || '';
     if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
@@ -631,6 +639,16 @@ async function post(url, body){
   return d;
 }
 $('paper').addEventListener('click', async e => {
+  const sb = e.target.closest('[data-strat]');
+  if (sb) {
+    const n = +sb.dataset.strat, on = !(window.stNow && window.stNow.strategies && window.stNow.strategies[n]);
+    if (!confirm(on ? `Switch Strategy ${n} ON?` : `Switch Strategy ${n} OFF?\n\nNo new entries from it. Open trades still get SL, target and exit alerts.`)) return;
+    sb.disabled = true;
+    try { await post('/api/strategy', {n, on}); tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { sb.disabled = false; }
+    return;
+  }
   const c = e.target.closest('[data-ctl]');
   if (c) {
     const pause = c.dataset.ctl === 'pause', on = pause ? !(last && last.paused) : !(last && last.paper && last.paper.auto);
@@ -776,6 +794,15 @@ $('stocks').addEventListener('click', e => {
   if (e.target.id === 'smore') { sShow += 60; renderStocks(); return; }
   const b = e.target.closest('[data-sym]');
   if (b) openStock(b.dataset.sym);
+});
+// ---- Buy CE / PE from the chart (paper)
+document.querySelectorAll('#gBuy [data-buy]').forEach(b => b.onclick = async () => {
+  const side = b.dataset.buy, px = lastBar ? lastBar.close : null;
+  if (!confirm(`PAPER trade: buy ${sym} ATM ${side} now${px ? ' (spot about ' + f(px) + ')' : ''}?\n\nStop-loss 1.5 ATR away, then it trails like the strategies. Sell any time from the Paper panel.`)) return;
+  b.disabled = true;
+  try { const d = await post('/api/paper/option', {sym, side}); alert(d.msg); tick(true); }
+  catch (err) { if (err.message != 'login') alert(err.message); }
+  finally { b.disabled = false; }
 });
 $('sdx').onclick = () => $('sdlg').close();
 $('sdlg').addEventListener('click', e => { if (e.target === $('sdlg')) $('sdlg').close(); });      // tap outside to close

@@ -152,11 +152,10 @@ CFG = {
     # day-high / day-low fake-out re-entry (Strategy 1): a candle pokes above the day high and closes back below;
     # BUY CE in a following candle when price gets back above VWAP and EMA 9/21 (or breaks the day high again)
     "DH_RULE": E("DH_RULE", "1") == "1",
-    "DH_BARS": int(E("DH_BARS", "3")),                      # candles after the fake-out in which the entry may come
-    "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = fake-out candle low)
-    "DH_MIN_AGE": int(E("DH_MIN_AGE", "6")),                # the day high must be at least N candles old (a tested level)
+    "DH_BARS": int(E("DH_BARS", "1")),                      # candles after the first break in which the entry may come
+    "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = breaking candle low)
+    "DH_MACD": E("DH_MACD", "1") == "1",                    # CE needs the 15-min MACD above its signal (PE: below)
     "DH_TREND": E("DH_TREND", "0") == "1",                  # CE also needs EMA 9 above EMA 21 (PE: below)
-    "DH_ONCE": E("DH_ONCE", "1") == "1",                    # one try per side per day
     "DH_SKIP": {x.strip().upper() for x in E("DH_SKIP", "").split(",") if x.strip()},
     "TRAIL_STEPS": E("TRAIL_STEPS", "2000:500,2500:750,3000:1200,4000:3000"),
     "TRAIL_ROUND": float(E("TRAIL_ROUND", "500")),
@@ -1672,7 +1671,7 @@ class Bot:
         self.last_status = 0
         self.status_sig, self.status_sent = None, 0    # last status sent, so the same one never repeats
         self.wait_sent, self.tl_sent = set(), {}       # "don't enter before 10:00" once a day; trendline alerts spaced out
-        self.dh = []                                   # day-high / day-low fake-outs waiting for the re-entry
+        self.dh = []                                   # first day-high / day-low breaks waiting for the next candle
         self.a_cs = []
         self.old60 = []            # 1-hour candles older than our 5-min history
         self.vcache = {}
@@ -1848,64 +1847,55 @@ class Bot:
         """This symbol's bots: Strategy 1, Strategy 2, manual."""
         return [b for b in (self, self.s2, self.man) if b]
 
-    # ---- day-high / day-low fake-out, then re-entry (Strategy 1)
+    # ---- first break of the day high / day low after 10:00 (Strategy 1)
     def dh_arm(self, w, a):
-        """After a candle close: a candle that went above the day high but closed back below it (a fake-out)
-        arms a CE re-entry for the next DH_BARS candles; the mirror (below the day low, closed back above) arms a PE."""
+        """After a candle close: the FIRST candle after 10:00 that goes above the day high is never bought (it may be a
+        fake break). The next DH_BARS candle(s) may buy a CE when price goes above that candle's high and the 15-min
+        MACD is above its signal line. Stop = low of the breaking candle. The mirror (first break of the day low) is a PE."""
         c = w[-1]
         self.dh = [x for x in self.dh if x["until"] > c["t"] and x["day"] == c["t"].date()]
-        for x in self.dh:                              # the stop follows the lowest low (CE) since the fake-out
-            x["stop"] = min(x["stop"], c["l"] - 0.1 * x["atr"]) if x["side"] == "CE" else max(x["stop"], c["h"] + 0.1 * x["atr"])
         today = [x for x in w if x["t"].date() == c["t"].date()]
-        if len(today) < 3 or self.name in CFG["DH_SKIP"]:
+        if len(today) < 2 or self.name in CFG["DH_SKIP"] or (not self.demo and c["t"].time() < self.sess["entry_from"]):
             return
         hi, lo, atr = max(x["h"] for x in today[:-1]), min(x["l"] for x in today[:-1]), a["atr"] or 1
-        n = len(today) - 1                             # candles before this one today
-        hi_age = n - max(k for k in range(n) if today[k]["h"] == hi)
-        lo_age = n - max(k for k in range(n) if today[k]["l"] == lo)
-        until = c["t"] + dt.timedelta(minutes=5 * CFG["DH_BARS"])
+        until = c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1))
         tried = self.__dict__.setdefault("dh_tried", set())
-        if c["h"] > hi and c["c"] < hi and hi_age >= CFG["DH_MIN_AGE"] and not (CFG["DH_ONCE"] and (c["t"].date(), "CE") in tried):
-            self.dh = [x for x in self.dh if x["side"] != "CE"]
-            self.dh.append({"side": "CE", "level": hi, "stop": c["l"] - 0.1 * atr, "until": until, "atr": atr,
+        for side, broke, lvl, trig, stop in (("CE", c["h"] > hi, hi, c["h"], c["l"] - 0.1 * atr),
+                                             ("PE", c["l"] < lo, lo, c["l"], c["h"] + 0.1 * atr)):
+            if not broke or (c["t"].date(), side) in tried:
+                continue
+            tried.add((c["t"].date(), side))           # only the first break of the day counts
+            self.dh = [x for x in self.dh if x["side"] != side]
+            self.dh.append({"side": side, "level": lvl, "trig": trig, "stop": stop, "until": until, "atr": atr,
                             "day": c["t"].date(), "t": c["t"]})
-        if c["l"] < lo and c["c"] > lo and lo_age >= CFG["DH_MIN_AGE"] and not (CFG["DH_ONCE"] and (c["t"].date(), "PE") in tried):
-            self.dh = [x for x in self.dh if x["side"] != "PE"]
-            self.dh.append({"side": "PE", "level": lo, "stop": c["h"] + 0.1 * atr, "until": until, "atr": atr,
-                            "day": c["t"].date(), "t": c["t"]})
-
-    def dh_trigger(self, x):
-        """Buy 1: back above VWAP and EMA 9/21 (CE). If the last close is already above them: Buy 2 = the day high again."""
-        a = self.a
-        if not a:
-            return None
-        i, d = a["i"], 1 if x["side"] == "CE" else -1
-        lines = [v for v in (a["vw"][i], a["e9"][i], a["e21"][i]) if v is not None]
-        if not lines:
-            return None
-        line = max(lines) if d == 1 else min(lines)
-        last = self.cs[-1]["c"]
-        return (line, "Buy 1: back above VWAP + EMA 9/21" if d == 1 else "Buy 1: back below VWAP + EMA 9/21") \
-            if (last - line) * d < 0 else (x["level"], "Buy 2: day high broken again" if d == 1 else "Buy 2: day low broken again")
 
     def dh_tick(self, lo, hi, t, op):
         hi_ = lo if hi is None else hi
         now = t or now_ist()
         for x in list(self.dh):
             d = 1 if x["side"] == "CE" else -1
-            got = self.dh_trigger(x)
-            if not got or now <= x["t"] + dt.timedelta(minutes=4):
-                continue                               # never in the fake-out candle itself
-            trig, why = got
-            if ((hi_ if d == 1 else lo) - trig) * d < 0:
+            if now < x["t"] + dt.timedelta(minutes=5) or now >= x["until"]:
+                continue                               # never in the breaking candle itself; only the next candle(s)
+            trig = x["trig"]
+            if ((hi_ if d == 1 else lo) - trig) * d <= 0:
                 continue
             seen = (op if op is not None else lo) if hi is not None else lo
             px = trig if (seen - trig) * d <= 0 else seen
             self.dh.remove(x)
             if (px - trig) * d > 0.5 * x["atr"]:
                 continue                               # opened too far past it: don't chase
-            self.dh_enter(x, px, now, why)
+            self.dh_enter(x, px, now, "next candle went above the breaking candle's high" if d == 1
+                          else "next candle went below the breaking candle's low")
             break
+
+    def macd15(self):
+        """15-min MACD minus its signal line (finished 15-min candles), or None."""
+        cs = self.cs[-900:]
+        bars = agg(cs, 15, self.sess["open"])
+        if bars and cs and cs[-1]["t"] + dt.timedelta(minutes=5) < bars[-1]["t"] + dt.timedelta(minutes=15):
+            bars = bars[:-1]
+        h = macd_hist_s([b["c"] for b in bars]) if len(bars) >= 35 else []
+        return h[-1] if h else None
 
     def dh_enter(self, x, px, t, why):
         side, d = x["side"], 1 if x["side"] == "CE" else -1
@@ -1929,16 +1919,17 @@ class Bot:
             skip = f"risk ₹{risk * per_pt:,.0f} above DH_MAX_RISK"
         elif all(vols) and not vols[-1] >= vols[-2]:
             skip = "volume not rising"                 # only where the feed has volume (indices have none)
+        elif CFG["DH_MACD"] and ((m15 := self.macd15()) is None or m15 * d <= 0):
+            skip = "15-min MACD not above its signal" if d == 1 else "15-min MACD not below its signal"
         elif CFG["DH_TREND"] and self.a and None not in (self.a["e9"][self.a["i"]], self.a["e21"][self.a["i"]]) and \
                 (self.a["e9"][self.a["i"]] - self.a["e21"][self.a["i"]]) * d <= 0:
             skip = "EMA 9 not above EMA 21" if d == 1 else "EMA 9 not below EMA 21"
-        self.__dict__.setdefault("dh_tried", set()).add((t.date(), side))
         if skip:
             log.info("%s S1 day-%s re-entry %s skipped: %s", self.name, "high" if d == 1 else "low", side, skip)
             return
         lvl = "day high" if d == 1 else "day low"
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": x["stop"], "tgt": px + d * CFG["RR"] * risk,
-                      "why": f"Fake-out at {lvl} {x['level']:,.0f}, {why}", "rs": risk * per_pt, "r0": risk}
+                      "why": f"First break of the {lvl} {x['level']:,.0f}, {why}", "rs": risk * per_pt, "r0": risk}
         self.trades.append(self.trade)
         self.signal_now = side
         if LIVE and not self.demo:
@@ -1950,8 +1941,9 @@ class Bot:
             self.tag,
             f"{'🟢 <b>BUY CE (Call)</b>' if side == 'CE' else '🔴 <b>BUY PE (Put)</b>'} — {self.name} {px:,.2f}",
             f"Option: {atm:.0f} {side} (ATM)" + (f"  exp {self.expiry}" if self.expiry else ""),
-            f"Setup: {tr['why']} (5-min). The first candle past the {lvl} failed, so this is the 2nd try.",
-            f"SL (spot): <b>{tr['sl']:,.2f}</b> (low of the fake-out)   " + tgt_text(tr),
+            f"Setup: {tr['why']} (5-min). No entry on the breaking candle (it can be a fake break); "
+            f"15-min MACD {'above' if d == 1 else 'below'} its signal.",
+            f"SL (spot): <b>{tr['sl']:,.2f}</b> ({'low' if d == 1 else 'high'} of the breaking candle)   " + tgt_text(tr),
             f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
         if not self.demo:

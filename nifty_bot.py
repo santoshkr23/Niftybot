@@ -138,6 +138,8 @@ CFG = {
     # all symbols together: no new trade today after this many losing trades or this much lost (0 = off)
     "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "3")),
     "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "5000")),
+    # day target: once today's closed result (all symbols) reaches this, no new trades today - keep the profit. 0 = off
+    "DAY_TARGET_RS": float(E("DAY_TARGET_RS", "5000")),
     # trailing stop-loss in Rs for 1 trade: "profit:locked" steps; above the last step every extra TRAIL_ROUND
     # of profit locks TRAIL_ROUND more. Profit = spot points x DELTA x lot x LOTS.
     "TRAIL": E("TRAIL", "1") == "1",
@@ -156,7 +158,16 @@ CFG = {
     # PE: support). Halts there -> book; breaks it -> stay in with a tight stop. Anything else = EXIT_MODE above.
     "S1_EXIT": E("S1_EXIT", "res").strip().lower(),
     "RES_MIN_R": float(E("RES_MIN_R", "1")),                # a target level must be at least 1 x the risk away
-    "RE_LOT_PCT": float(E("RE_LOT_PCT", "50")),             # re-entry after a booked level breaks: % of LOTS (min 1 lot)
+    "RE_LOT_PCT": float(E("RE_LOT_PCT", "50")),
+    # box cross (Strategy 1): the last BOX_BARS 5-min candles (24 = 2 hours, same day) sit in a box no taller than BOX_MAX
+    # x the average candle before it -> BUY CE the moment price crosses the box high (PE: low), SL = other side, target
+    # BOX_RR x risk. In the 60-day test it added +Rs 44k to Strategy 1 (crude lost on it: off there).
+    "BOX_RULE": E("BOX_RULE", "1") == "1",
+    "BOX_BARS": int(E("BOX_BARS", "24")),
+    "BOX_MAX": float(E("BOX_MAX", "8")),
+    "BOX_RR": float(E("BOX_RR", "2")),
+    "BOX_MAX_RISK": float(E("BOX_MAX_RISK", "0")),         # Rs at the stop for 1 lot; 0 = no limit
+    "BOX_SKIP": {x.strip().upper() for x in E("BOX_SKIP", "CRUDEOIL").split(",") if x.strip()},             # re-entry after a booked level breaks: % of LOTS (min 1 lot)
     # day-high / day-low fake-out re-entry (Strategy 1): a candle pokes above the day high and closes back below;
     # BUY CE in a following candle when price gets back above VWAP and EMA 9/21 (or breaks the day high again)
     "DH_RULE": E("DH_RULE", "1") == "1",
@@ -1191,6 +1202,8 @@ def day_stop(day, bot=None):
         return f"{n} losing trades today across all symbols"
     if CFG["MAX_LOSS_RS_DAY"] and -rs >= CFG["MAX_LOSS_RS_DAY"]:
         return f"₹{-rs:,.0f} lost today across all symbols"
+    if CFG["DAY_TARGET_RS"] and rs >= CFG["DAY_TARGET_RS"]:
+        return f"day target reached: ₹{rs:,.0f} made today - no new trades, keep the profit"
     return None
 
 
@@ -1717,6 +1730,7 @@ class Bot:
         self.wait_sent, self.tl_sent = set(), {}       # "don't enter before 10:00" once a day; trendline alerts spaced out
         self.dh = []                                   # first day-high / day-low breaks waiting for the next candle
         self.booked = None                             # profit booked at a level today: no trade that side until it breaks
+        self.box, self.box_used = None, None           # tight box waiting for a cross; time of the last box trade
         self.a_cs = []
         self.old60 = []            # 1-hour candles older than our 5-min history
         self.vcache = {}
@@ -1772,6 +1786,8 @@ class Bot:
         if CFG["DH_RULE"]:
             self.dh_arm(w, a)
         self.res_rebreak(w, a)
+        if self.strat == 1:
+            self.box_arm(w, a)
 
         # trendline breaks (the chart marks every one; Telegram at most once per TL_ALERT_GAP_MINUTES per line)
         for ev in a["tl_events"]:
@@ -1890,9 +1906,13 @@ class Bot:
                 f"Result {pts:+.1f} pts (spot)" + ("\n" + note if note else ""))
 
     def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        had = self.trade
         self.tick_exits(lo, hi, t, op, live)
-        if self.dh and not self.trade:
+        just_closed = had is not None and self.trade is None   # no new entry on the price that just closed a trade
+        if self.dh and not self.trade and not just_closed:
             self.dh_tick(lo, hi, t, op)
+        if self.box and not self.trade and not just_closed:
+            self.box_tick(lo, hi, t, op)
         if self.s2:
             self.s2.on_tick(lo, hi, t, op, live)
         if self.man:
@@ -1944,6 +1964,92 @@ class Bot:
                           ("re-entry after the booked level broke" if x.get("re") else
                            "next candle went below the breaking candle's low"))
             break
+
+    # ---- box cross (Strategy 1): the last BOX_BARS candles sit in a tight box -> buy the moment price crosses it
+    def box_arm(self, w, a):
+        """After each candle close: is there a tight box (height <= BOX_MAX x the average candle of the 20 before it)?"""
+        self.box = None
+        n, c = CFG["BOX_BARS"], w[-1]
+        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"] or len(w) < n + 20:
+            return
+        box = w[-n:]
+        if box[0]["t"].date() != c["t"].date() or (self.box_used and box[0]["t"] <= self.box_used):
+            return                                     # a box lies inside one day, and after the last box trade
+        avg = sum(x["h"] - x["l"] for x in w[-n - 20:-n]) / 20
+        hi, lo = max(x["h"] for x in box), min(x["l"] for x in box)
+        if avg <= 0 or hi - lo > CFG["BOX_MAX"] * avg:
+            return
+        self.box = {"hi": hi, "lo": lo, "day": c["t"].date(), "t": box[0]["t"], "atr": (a or {}).get("atr") or avg}
+
+    def box_tick(self, lo, hi, t, op):
+        x, now = self.box, t or now_ist()
+        if not x or x["day"] != now.date():
+            return
+        hi_ = lo if hi is None else hi
+        seen = (op if op is not None else lo) if hi is not None else lo
+        for d, lvl, sl in ((1, x["hi"], x["lo"]), (-1, x["lo"], x["hi"])):
+            if ((hi_ if d == 1 else lo) - lvl) * d > 0:
+                px = lvl if (seen - lvl) * d <= 0 else seen
+                self.box, self.box_used = None, now
+                self.box_enter(d, px, sl, x, now)
+                return
+
+    def box_enter(self, d, px, sl, x, t):
+        side = "CE" if d == 1 else "PE"
+        risk = (px - sl) * d
+        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        skip = None
+        if self.trade:
+            skip = "already in a trade"
+        elif not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["late"]):
+            skip = "outside entry hours"
+        elif paused() or not strat_on(1):
+            skip = "calls paused / Strategy 1 off"
+        elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
+            skip = "daily stop"
+        elif not self.cool(side):
+            skip = "cooling down after a loss"
+        elif self.res_blocked(side, t.date()):
+            skip = "profit already booked on this side today"
+        elif risk <= 0:
+            skip = "no room"
+        elif CFG["BOX_MAX_RISK"] and risk * per_pt > CFG["BOX_MAX_RISK"]:
+            skip = f"risk ₹{risk * per_pt:,.0f} above BOX_MAX_RISK"
+        if skip:
+            log.info("%s S1 box %s skipped: %s", self.name, side, skip)
+            return
+        lvl = x["hi"] if d == 1 else x["lo"]
+        self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG["BOX_RR"] * risk,
+                      "why": f"Box break: crossed the {CFG['BOX_BARS']}-candle box {'high' if d == 1 else 'low'} {lvl:,.0f} "
+                             f"(box {x['lo']:,.0f} - {x['hi']:,.0f})", "rs": risk * per_pt, "r0": risk,
+                      "fixed": True, "box": True}
+        self.trades.append(self.trade)
+        self.signal_now = side
+        if LIVE and not self.demo:
+            LIVE.on_signal(self, self.trade)
+        note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
+        tr = self.trade
+        atm = round(px / self.inst["step"]) * self.inst["step"]
+        msg = "\n".join([
+            self.tag,
+            f"{'🟢 <b>BUY CE (Call)</b>' if side == 'CE' else '🔴 <b>BUY PE (Put)</b>'} — {self.name} {px:,.2f}  📦 BOX BREAK",
+            f"Option: {atm:.0f} {side} (ATM)" + (f"  exp {self.expiry}" if self.expiry else ""),
+            f"Setup: price {'went above' if d == 1 else 'went below'} the {CFG['BOX_BARS'] * CFG['TF_MIN'] // 60}-hour box "
+            f"{x['lo']:,.0f} - {x['hi']:,.0f} (bought on the cross, not after the candle).",
+            f"SL (spot): <b>{tr['sl']:,.2f}</b> (other side of the box)   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
+            f"R:R 1:{CFG['BOX_RR']:g}",
+            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
+        if not self.demo:
+            tg_photo(self.png, msg)
+
+    def box_text(self):
+        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"]:
+            return "Off"
+        x = self.box
+        if not x:
+            return "No tight box now"
+        return f"Box {x['lo']:,.0f} - {x['hi']:,.0f}: CE above {x['hi']:,.0f}, PE below {x['lo']:,.0f}"
 
     def dh_text(self):
         """Dashboard: where the day-high rule stands today."""
@@ -2080,7 +2186,7 @@ class Bot:
     def res_check(self, c, a):
         """Candle close: did price halt at the target level (book) or break it (tight stop, next level)?"""
         tr = self.trade
-        if not tr or not self.res_mode() or not a:
+        if not tr or not self.res_mode() or not a or tr.get("fixed"):
             return None
         if "res" not in tr:
             self.set_res(tr)
@@ -2231,7 +2337,7 @@ class Bot:
         hi = lo if hi is None else hi
         msg = None
         stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else "Stoploss hit"
-        fixed = CFG["EXIT_MODE"] == "target" and not self.res_mode()
+        fixed = (CFG["EXIT_MODE"] == "target" and not self.res_mode()) or tr.get("fixed")
         if tr["side"] == "CE":
             if lo <= tr["sl"]:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
@@ -2602,6 +2708,7 @@ class Bot:
             ["Entry rule", f"DON'T ENTER BEFORE {self.sess['entry_from']:%H:%M} - wait" if early
              else f"After {self.sess['entry_from']:%H:%M} - entries allowed", "or" if early else "up"],
             *([["S1 day-high rule", self.dh_text(), "or" if self.booked else "w"]] if CFG["DH_RULE"] else []),
+            ["S1 box", self.box_text(), "or" if self.box else "w"],
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
             ["5-min candle", a["pattern"], "w"],
             ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],

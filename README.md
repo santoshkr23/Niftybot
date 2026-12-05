@@ -13,6 +13,18 @@ a chart picture and shows a TradingView-style web dashboard.
 - PE is the mirror (first break of the day low, 15-min MACD below its signal). After a winning exit a later new break may
   give a fresh entry. Volume is checked only where the feed has volume (index candles have none).
 
+## Strategy 1: box cross (`BOX_RULE=1`)
+- When the last 2 hours of 5-min candles (`BOX_BARS=24`, same day) sit in a tight box (no taller than `BOX_MAX` (8) × the
+  average candle before it), the bot waits at the box edges: **BUY CE the moment price crosses the box high** (PE: the low),
+  during the candle, not after it closes. SL = other side of the box, target `BOX_RR` (2) × risk; the ₹ steps trail too.
+- Dashboard row **S1 box** shows the box and both trigger prices. Off for crude (`BOX_SKIP=CRUDEOIL`, it lost there).
+- 60-day test: Strategy 1 +₹50,944 without it, +₹95,062 with it (box trades +₹70,205 over 466 trades, 56% won).
+
+## Day target and loss stop
+- `DAY_TARGET_RS=5000`: once today's closed result across all symbols reaches ₹5,000, no new trades today (keep the profit).
+- `MAX_LOSS_RS_DAY=5000`: same after ₹5,000 lost. Open trades keep their SL / target / trail either way.
+- 60-day test, 1 lot: about ₹3,000 a day on average with both; ~29 of 67 days were losing days.
+
 ## Strategy 1 targets = resistance (`S1_EXIT=res`)
 - The target is the next **resistance** at least 1 × the risk away: 15-min and 1-hr swing highs, yesterday's high and the
   high of 2 days ago (PE: the supports / lows). The dashboard shows them in **S1 targets above**.

@@ -38,6 +38,7 @@ import broker
 import stock_options
 import stock_scan
 import fundamentals
+import ipo
 
 # ============================================================ settings
 E = os.getenv
@@ -94,6 +95,7 @@ CFG = {
     # long-term chart screener (daily candles): NIFTY 200 + defence stocks
     "STOCK_SCAN": E("STOCK_SCAN", "1") == "1",
     "STOCK_SCAN_TIME": E("STOCK_SCAN_TIME", "16:15"),
+    "IPO": E("IPO", "1") == "1",            # IPO panel: open IPOs scored against past IPOs (NSE + Yahoo data)
     "DEFENCE_EXTRA": E("DEFENCE_EXTRA", stock_scan.DEFENCE_EXTRA),
     # stock option ideas (paper test): 50-day average + daily MACD + volume, checked against news and results dates
     "OPT_SCAN": E("OPT_SCAN", "1") == "1",
@@ -1427,6 +1429,7 @@ BOTS = {}
 PAPER = None               # simulated account (None = off)
 STOCKS = None              # long-term stock screener (None = off)
 FUND = None                # company results for the Long term menu (needs STOCKS)
+IPOS = None                # IPO panel (None = off)
 OPTIONS = None             # stock option ideas, paper test (None = off)
 LIVE = None                # real orders through the broker (None = not set up)
 
@@ -4289,6 +4292,12 @@ def start_web():
                 pass
         return send(dict(fundamentals.view(sym, r["name"], r, FUND.get(sym)), held=sym in lt_held(), note=fundamentals.NOTE))
 
+    @app.route("/api/ipo")
+    def ipo_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        return send(dict(IPOS.view(now_ist()), on=True) if IPOS else {"on": False})
+
     @app.route("/stock.png")
     def stock_png():
         if not ok():
@@ -4330,6 +4339,8 @@ if __name__ == "__main__":
         if CFG["STOCK_SCAN"]:                        # last saved scan and live search, no new scan
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
             FUND = fundamentals.FundStore(CFG["DATA_DIR"])
+        if CFG["IPO"]:                               # last saved IPO data, no fetching
+            IPOS = ipo.IPOStore(CFG["DATA_DIR"], None)
         run_demo_all()
         with open(os.path.join(CFG["DATA_DIR"], "chart.png"), "wb") as f:
             f.write(BOTS["NIFTY"].png)
@@ -4347,6 +4358,9 @@ if __name__ == "__main__":
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
             FUND = fundamentals.FundStore(CFG["DATA_DIR"])
             threading.Thread(target=FUND.loop, args=(lambda: sorted(STOCKS.state["rows"]), now_ist), daemon=True).start()
+        if CFG["IPO"]:
+            IPOS = ipo.IPOStore(CFG["DATA_DIR"], NSE())
+            threading.Thread(target=IPOS.loop, args=(now_ist,), daemon=True).start()
         if CFG["LIVE_BROKER"]:
             LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
             if LIVE.state["on"]:

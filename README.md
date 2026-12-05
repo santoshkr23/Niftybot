@@ -181,6 +181,13 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
     **Good company, weak chart: wait**, or **Weak results**. The buy zone says whether price is near the 50 / 100-day EMA or stretched.
   - Pass marks are at the top of `fundamentals.py`. Yahoo's results can be late or missing (shown as "results data old"). Ideas to research, not advice.
 
+## IPO panel (`IPO=1`)
+- Open IPOs from NSE with live subscription per category (QIB, NII, retail), price band, lot, size, fresh issue or offer for sale, RHP link. Updated every 15 minutes in market hours.
+- History: every mainboard IPO listed since 2019 (NSE issue price and final subscription, Yahoo prices): listing-day gain, return after 1 year, return till now. Saved in `ipo.json`; the first build takes about 45 minutes in the background, then only new listings are added (once a day after 17:30).
+- Verdict, worked out with fixed rules (no AI): before the last day it says "wait" (institutions bid on the last day); after that it compares the IPO with past IPOs in the same QIB band.
+  From 2019-2026: QIB over 75x listed up 96% of the time (median +35%); QIB 1-5x listed up only 40% (median -3%).
+- Flags: SME IPO, offer for sale only, very large issue. Ideas to research, not advice.
+
 ## Long-term stock screener (`STOCK_SCAN=1`)
 Checks finished **daily** candles for every NIFTY 200 stock, the NIFTY India Defence index and `DEFENCE_EXTRA`. The two index lists
 come from NSE and update on their own. Extra stocks can be added, but no list is guaranteed to cover every defence company.

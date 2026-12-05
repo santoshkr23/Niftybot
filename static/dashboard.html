@@ -68,7 +68,10 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 .card div{overflow-wrap:anywhere}
 .tag{font-size:10px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--mu);font-weight:400}
 /* stock search */
-#stocks{padding:12px;border-top:1px solid var(--line)}
+#stocks,#ipo{padding:12px;border-top:1px solid var(--line)}
+#ipo h3{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
+#ipo .card ul{margin:4px 0 0;padding-left:18px;color:var(--mu);font-size:12px}
+.tw{overflow-x:auto}
 #stocks h3{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
 .flt{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:8px 0;align-items:end}
 .flt label{display:block;color:var(--mu);font-size:12px;min-width:0}
@@ -132,7 +135,7 @@ button.card:hover{border-color:#2962ff}
   .btn{min-height:40px;padding:8px 9px}
   body:not([data-tab=chart]) :is(#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none}
   #gBuy{order:3}
-  .sym,.sp,#bBan,#bInfo,#bScan,#bPaper,#bStocks{display:none}
+  .sym,.sp,#bBan,#bInfo,#bScan,#bPaper,#bStocks,#bIpo,.menu{display:none}
   #chg{font-size:15px;width:calc(100% - 70px)}
   header a{order:0!important;margin-left:auto}
   .ohlc{order:9;width:100%;font-size:12px}
@@ -151,9 +154,9 @@ button.card:hover{border-color:#2962ff}
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper,#stocks,#live{display:none}
+  #wrap>*,#paper,#stocks,#live,#ipo{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=stocks] #stocks{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -184,7 +187,7 @@ button.card:hover{border-color:#2962ff}
     <button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
   </div>
   <div class="grp" id="gLay">
-    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><span class="menu">INTRADAY</span><button class="btn" id="bPaper">Intraday paper</button><span class="menu">LONG TERM</span><button class="btn" id="bStocks">Long term stocks</button><button class="btn" id="bLay">Layers ▾</button>
+    <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><span class="menu">INTRADAY</span><button class="btn" id="bPaper">Intraday paper</button><span class="menu">LONG TERM</span><button class="btn" id="bStocks">Long term stocks</button><button class="btn" id="bIpo">IPO</button><button class="btn" id="bLay">Layers ▾</button>
   </div>
   <div class="grp" id="gFit"><button class="btn" id="bFit" title="Show latest candles">Latest</button><button class="btn" id="bAll" title="Show full history">All</button></div>
   <div class="grp" id="gBuy"><button class="btn bce" data-buy="CE" title="Paper trade: buy the ATM call now">Buy CE</button><button class="btn bpe" data-buy="PE" title="Paper trade: buy the ATM put now">Buy PE</button></div>
@@ -225,10 +228,11 @@ button.card:hover{border-color:#2962ff}
   <div id="sother"></div>
   <p class="mu" id="ltnote">Ideas to research, not advice. Check results, debt and valuation before investing.</p>
 </section>
+<section id="ipo"><div class="p-head"><b>IPOs</b><span class="mu" id="iinfo">Loading…</span></div><div id="ires" aria-live="polite"></div></section>
 <div id="live"></div>
 <div id="paper"></div>
 <dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
-<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">Intraday</button><button data-tab="stocks">Long term</button></nav>
+<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">Intraday</button><button data-tab="stocks">Long term</button><button data-tab="ipo">IPO</button></nav>
 <script>
 const $ = id => document.getElementById(id);
 const store = {get(k, d){try{const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v)}catch(e){return d}},
@@ -240,10 +244,10 @@ let tf = store.get('tf', 5), sym = store.get('sym', 'NIFTY'), symList = [];
 const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', bb:'Bollinger Bands', pd:'Prev day close/high/low', st:'Supertrend', zones:'S/R + BUY zones',
                 psy:'Psychology levels', tl:'Trendlines', trades:'Trades (entry/SL/target)', rsi:'RSI pane'};
 const lay = Object.assign({vwap:1, ema:1, bb:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
-const ui = Object.assign({ban:1, info:1, scan:1, stocks:1, paper:1}, store.get('ui', {}));
+const ui = Object.assign({ban:1, info:1, scan:1, stocks:1, paper:1, ipo:1}, store.get('ui', {}));
 const phoneMQ = matchMedia('(max-width:900px),(max-height:500px)'), isPhone = () => phoneMQ.matches;   // same rule as the CSS
 let tab = store.get('tab', 'chart');
-if (!['chart', 'info', 'scan', 'stocks', 'paper'].includes(tab)) tab = 'chart';
+if (!['chart', 'info', 'scan', 'stocks', 'paper', 'ipo'].includes(tab)) tab = 'chart';
 
 const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
   grid:{vertLines:{color:'#1a1f2a'}, horzLines:{color:'#1a1f2a'}}, autoSize:true,
@@ -280,11 +284,11 @@ function applyLayers(){
   [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
   $('rsi').classList.toggle('hide', !lay.rsi);
   const ph = isPhone();                 // on a phone the bottom tabs decide what is shown
-  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper], ['live', ui.paper]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
+  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper], ['live', ui.paper], ['ipo', ui.ipo]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
   document.body.dataset.tab = tab;
   document.querySelectorAll('#nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); });
-  $('bPaper').classList.toggle('on', !!ui.paper); $('bStocks').classList.toggle('on', !!ui.stocks);
-  loadStocks(); loadOptions(); loadLT();
+  $('bPaper').classList.toggle('on', !!ui.paper); $('bStocks').classList.toggle('on', !!ui.stocks); $('bIpo').classList.toggle('on', !!ui.ipo);
+  loadStocks(); loadOptions(); loadLT(); loadIPO();
   $('bBan').classList.toggle('on', !!ui.ban); $('bInfo').classList.toggle('on', !!ui.info); $('bScan').classList.toggle('on', !!ui.scan);
   document.querySelectorAll('#tfs .btn').forEach(b => b.classList.toggle('on', +b.dataset.tf === tf));
   $('tfl').textContent = tf == 60 ? '1H' : tf; $('syml').textContent = sym;
@@ -300,6 +304,7 @@ $('bBan').onclick = () => { ui.ban ^= 1; store.set('ui', ui); applyLayers(); };
 $('bInfo').onclick = () => { ui.info ^= 1; store.set('ui', ui); applyLayers(); };
 $('bScan').onclick = () => { ui.scan ^= 1; store.set('ui', ui); applyLayers(); };
 $('bStocks').onclick = () => { ui.stocks ^= 1; store.set('ui', ui); applyLayers(); if (ui.stocks) $('stocks').scrollIntoView({behavior:'smooth'}); };
+$('bIpo').onclick = () => { ui.ipo ^= 1; store.set('ui', ui); applyLayers(); if (ui.ipo) { loadIPO(true); $('ipo').scrollIntoView({behavior:'smooth'}); } };
 $('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); if (ui.paper) $('paper').scrollIntoView({behavior:'smooth'}); };
 document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
   tab = b.dataset.tab; store.set('tab', tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
@@ -885,7 +890,44 @@ function ltDetail(v){
 ['lf', 'ls'].forEach(k => { const sv = store.get('lflt', {}); if (sv[k] != null) $(k).value = sv[k];
   $(k).addEventListener('change', () => { store.set('lflt', {lf: $('lf').value, ls: $('ls').value}); lShow = 30; renderLT(); }); });
 
-applyLayers(); tick(true); setInterval(tick, 3000); setInterval(() => { loadStocks(); loadOptions(); loadLT(); }, 5000);
+// ---- IPOs: open IPOs scored against how past IPOs with the same demand did
+let ipData = null, ipAt = 0;
+async function loadIPO(force){
+  if (!(isPhone() ? tab === 'ipo' : ui.ipo) || (!force && Date.now() - ipAt < 60e3)) return;
+  ipAt = Date.now();
+  try { ipData = await getJSON('/api/ipo'); } catch (e) { ipAt = Date.now() - 45e3; return; }
+  renderIPO();
+}
+function renderIPO(){
+  const d = ipData;
+  if (!d) return;
+  if (!d.on) { $('iinfo').textContent = 'Off (IPO=0 in nifty-bot.env).'; $('ires').innerHTML = ''; return; }
+  $('iinfo').textContent = `Open IPOs from NSE, updated ${d.open_at || '-'} (every 15 min in market hours) · history: ${d.n_hist} mainboard IPOs since 2019, updated ${d.hist_at || '-'}` + (d.busy ? ' · updating history now' : '');
+  const x2 = v => v == null ? '-' : f(v, v >= 10 ? 0 : 1) + 'x', m = v => v == null ? '-' : '₹' + f(v, 0);
+  const S = s => s ? `${f(s.pos, 0)}% up · median ${pct(s.median)} (${s.n})` : '-';
+  let h = '<p class="warn">' + esc(d.note) + '</p><h3>Open and upcoming IPOs</h3>';
+  h += d.open.length ? '<div class="cards">' + d.open.map(o => {
+    const s = o.sub || {}, minInv = o.lot && o.price_hi ? o.lot * o.price_hi : null;
+    return `<div class="card"><div class="r"><b>${esc(o.name || o.sym)}${o.sme ? tag('SME') : ''}</b><b>${o.price_lo ? m(o.price_lo) + ' - ' + m(o.price_hi) : ''}</b></div>` +
+      `<div>${esc(o.sym)} · ${esc(o.start || '')} to ${esc(o.end || '')}${o.size_cr ? ' · size ₹' + f(o.size_cr, 0) + ' cr' : ''}${o.kind ? ' · ' + esc(o.kind) : ''}</div>` +
+      `<div>Lot ${o.lot || '-'} shares${minInv ? ' · 1 lot about ' + m(minInv) : ''}</div>` +
+      `<div>Subscribed: QIB <b>${x2(s.qib)}</b> · NII <b>${x2(s.nii)}</b> · Retail <b>${x2(s.retail)}</b> · Total <b>${x2(s.total)}</b>${o.final ? '' : ' <span class="or">(not final)</span>'}</div>` +
+      `<div style="margin-top:4px"><b class="vd ${o.cls}">${esc(o.verdict)}</b>${o.score == null ? '' : ' · score ' + o.score + '/100'}</div>` +
+      '<ul>' + o.why.concat(o.flags.map(x => '⚠️ ' + x)).map(x => `<li>${esc(x)}</li>`).join('') + '</ul>' +
+      (o.rhp ? `<div><a href="${esc(o.rhp)}" target="_blank" rel="noopener" style="color:#82b1ff">Red herring prospectus (RHP)</a></div>` : '') + '</div>';
+  }).join('') + '</div>' : '<p class="mu">No IPO open right now.</p>';
+  h += '<h3>How past IPOs did, by QIB (institution) demand</h3><div class="tw"><table class="ltq"><tr><th>QIB subscribed</th><th>Listing day</th><th>After 1 year</th></tr>' +
+    d.bands.map(b => `<tr><td>${esc(b.band)}</td><td>${S(b.list)}</td><td>${S(b.yr)}</td></tr>`).join('') +
+    `<tr><td><b>All</b></td><td>${S(d.all_list)}</td><td>${S(d.all_yr)}</td></tr></table></div>` +
+    '<p class="mu">Listing day = close on the first day vs the issue price. Higher QIB demand has usually meant better listings.</p>';
+  const tbl = (rows, yr) => '<div class="tw"><table class="ltq"><tr><th>IPO</th><th>Listed</th><th>Issue</th><th>QIB</th><th>Listing</th><th>' + (yr ? '1 year' : 'Now') + '</th></tr>' +
+    rows.map(r => `<tr><td>${esc(r.sym)}</td><td>${esc(r.listed)}</td><td>${m(r.price)}</td><td>${x2(r.qib)}</td><td class="${pc(r.list_gain)}">${pct(r.list_gain)}</td>` +
+      `<td class="${pc(yr ? r.yr_gain : r.now_gain)}">${pct(yr ? r.yr_gain : r.now_gain)}</td></tr>`).join('') + '</table></div>';
+  h += '<h3>Recent listings</h3>' + tbl(d.recent, false) + '<h3>Best after 1 year</h3>' + tbl(d.best_yr, true);
+  if ($('ires')._h !== h) { $('ires')._h = h; $('ires').innerHTML = h; }
+}
+
+applyLayers(); tick(true); setInterval(tick, 3000); setInterval(() => { loadStocks(); loadOptions(); loadLT(); loadIPO(); }, 5000);
 setInterval(loadPaperStocks, 5000);
 </script>
 </body>

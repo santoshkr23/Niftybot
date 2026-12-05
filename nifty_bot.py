@@ -52,6 +52,7 @@ CFG = {
     # status message: "change" = only when side / state changes (at most every STATUS_GAP_MINUTES), "every", or "off"
     "STATUS_MODE": E("STATUS_MODE", "change").strip().lower(),
     "STATUS_GAP_MINUTES": float(E("STATUS_GAP_MINUTES", "15")),
+    "TG_REPEAT_MINUTES": float(E("TG_REPEAT_MINUTES", "120")),   # the exact same Telegram message is never sent twice in this time
     "TL_ALERT_GAP_MINUTES": float(E("TL_ALERT_GAP_MINUTES", "30")),   # trendline-broken alerts per symbol and line
     "FUT_SECONDS": 3,
     "CHAIN_SECONDS": 30,
@@ -98,7 +99,7 @@ CFG = {
     "SL_ATR_MIN": 1.0, "SL_BUF_ATR": 0.3, "RR": 2.0,
     "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
                       "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
-    "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX,CRUDEOIL").split(",") if x.strip()],
+    "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX,CRUDEOIL,GOLD").split(",") if x.strip()],
     "NEWS_MINUTES": float(E("NEWS_MINUTES", "30")),     # news + trend summary on Telegram (0 = off)
     "TG_COMMANDS": E("TG_COMMANDS", "1") == "1",        # /nifty /crude /news ... in Telegram
     "STATUS_SYMBOLS": [x.strip().upper() for x in E("STATUS_SYMBOLS", "NIFTY").split(",") if x.strip()],
@@ -128,7 +129,7 @@ CFG = {
     # ---- Strategy 2 (paper only): 15-min 20 EMA + VWAP pullback, and 15-min MACD cross
     "STRATEGY2": E("STRATEGY2", "1") == "1",
     # symbols Strategy 2 skips (60-day test: crude lost about Rs 40,000 on Strategy 2)
-    "S2_SKIP": {x.strip().upper() for x in E("S2_SKIP", "CRUDEOIL").split(",") if x.strip()},
+    "S2_SKIP": {x.strip().upper() for x in E("S2_SKIP", "CRUDEOIL,GOLD").split(",") if x.strip()},
     "S2_MIN_RISK_ATR": float(E("S2_MIN_RISK_ATR", "0.5")),   # stop closer than this x ATR(15m) = skip
     "S2_MAX_TGT_ATR": float(E("S2_MAX_TGT_ATR", "3")),       # target further than this x ATR(15m) = skip
     "S2_MAX_IV": float(E("S2_MAX_IV", "30")),                # ATM option IV above this = skip (where NSE gives it)
@@ -142,13 +143,20 @@ CFG = {
     "TRAIL": E("TRAIL", "1") == "1",
     # exits: "trail" = no fixed target, the stop keeps trailing (target shown only as the 1:2 level); "target" = old 1:2 exit
     "EXIT_MODE": E("EXIT_MODE", "trail").strip().lower(),
-    "TRAIL_START_R": float(E("TRAIL_START_R", "1")),        # candle trail starts once the trade has moved 1 x its risk
+    # candle trail: starts once the trade has moved N x its risk (99 = off; it cut winners in the 60-day test). After a
+    # resistance breaks, the stop still trails under the last 2 candles.
+    "TRAIL_START_R": float(E("TRAIL_START_R", "99")),
     "TRAIL_BARS": int(E("TRAIL_BARS", "3")),                # stop under the lowest low (CE) of the last N 5-min candles
-    "STRETCH_ATR": float(E("STRETCH_ATR", "3")),            # price this many ATR past VWAP = stretched ...
+    "STRETCH_ATR": float(E("STRETCH_ATR", "99")),           # price this many ATR past VWAP = stretched (99 = off) ...
     "STRETCH_LOCK": float(E("STRETCH_LOCK", "0.9")),        # ... then lock 90% of the open profit
     # resistance from the last 2 days (CE: their highs, PE: their lows): book 100% at the further one (where the earlier
     # fall started); at the nearer one only tighten the stop (under the last 2 candles)
     "BOOK_LEVELS": E("BOOK_LEVELS", "1") == "1",
+    # Strategy 1 exits: "res" = target is the next resistance (15-min / 1-hr swing high, yesterday's / 2-days-ago high;
+    # PE: support). Halts there -> book; breaks it -> stay in with a tight stop. Anything else = EXIT_MODE above.
+    "S1_EXIT": E("S1_EXIT", "res").strip().lower(),
+    "RES_MIN_R": float(E("RES_MIN_R", "1")),                # a target level must be at least 1 x the risk away
+    "RE_LOT_PCT": float(E("RE_LOT_PCT", "50")),             # re-entry after a booked level breaks: % of LOTS (min 1 lot)
     # day-high / day-low fake-out re-entry (Strategy 1): a candle pokes above the day high and closes back below;
     # BUY CE in a following candle when price gets back above VWAP and EMA 9/21 (or breaks the day high again)
     "DH_RULE": E("DH_RULE", "1") == "1",
@@ -156,7 +164,8 @@ CFG = {
     "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = breaking candle low)
     "DH_MACD": E("DH_MACD", "1") == "1",                    # CE needs the 15-min MACD above its signal (PE: below)
     "DH_TREND": E("DH_TREND", "0") == "1",                  # CE also needs EMA 9 above EMA 21 (PE: below)
-    "DH_SKIP": {x.strip().upper() for x in E("DH_SKIP", "").split(",") if x.strip()},
+    # gold lost on the day-high rule (-Rs 16k) and on Strategy 2 (-Rs 7.7k) in the 60-day test: off there by default
+    "DH_SKIP": {x.strip().upper() for x in E("DH_SKIP", "GOLD").split(",") if x.strip()},
     "TRAIL_STEPS": E("TRAIL_STEPS", "2000:500,2500:750,3000:1200,4000:3000"),
     "TRAIL_ROUND": float(E("TRAIL_ROUND", "500")),
     "STRIKE_STEP": 50,
@@ -168,7 +177,9 @@ T = lambda h, m=0: dt.time(h, m)
 # trading sessions (IST)
 SESS_EQ = {"open": OPEN_T, "close": CLOSE_T, "or_end": OR_END, "entry_from": T(10), "entry_to": T(15),
            "late": T(15), "sqoff": T(15, 15), "exp_from": T(12, 30), "exp_to": T(15)}
-SESS_MCX = {"open": T(9), "close": T(23, 55), "or_end": T(9, 15), "entry_from": T(10), "entry_to": T(23, 0),
+# MCX (crude, gold): new trades only from MCX_ENTRY_FROM (16:00), when the US session moves the price
+_mf = [int(x) for x in os.environ.get("MCX_ENTRY_FROM", "16:00").split(":")]
+SESS_MCX = {"open": T(9), "close": T(23, 55), "or_end": T(9, 15), "entry_from": T(*_mf), "entry_to": T(23, 0),
             "late": T(23, 0), "sqoff": T(23, 20), "exp_from": None, "exp_to": None}
 
 
@@ -191,6 +202,12 @@ INSTRUMENTS = {
     # MCX crude oil (Rs/barrel). No free MCX feed: price = WTI crude (CL=F) x USD/INR, close to MCX but not exact.
     "CRUDEOIL": {"nse_index": None, "oc": None, "yahoo": "CL=F", "fx": "USDINR=X", "step": 50, "lot": 100,
                  "psy": 100, "psy_major": 500, "cheap": 30, "sess": SESS_MCX, "news": "crude"},
+    # MCX gold (Rs per 10 g). No free MCX feed: COMEX gold (GC=F, $/oz) x USD/INR / 31.1035 x 10 x 1.06 (import duty),
+    # close to MCX but not exact. lot 10 = GOLDM (100 g: Rs 10 per Rs 1 move); 1 kg GOLD = GOLD_LOT=100. Paper only.
+    "GOLD": {"nse_index": None, "oc": None, "yahoo": "GC=F", "fx": "USDINR=X", "mult": 10 / 31.1035 * 1.06,
+             "step": int(os.environ.get("GOLD_STEP", "500")), "lot": int(os.environ.get("GOLD_LOT", "10")),
+             "psy": 500, "psy_major": 1000, "cheap": 100, "sess": SESS_MCX, "news": "gold",
+             "src": "COMEX gold × USD/INR (estimate)"},
 }
 for _v in INSTRUMENTS.values():
     _v.setdefault("sess", SESS_EQ)
@@ -335,13 +352,13 @@ def yahoo_last(ticker):
         return None
 
 
-def fx_rates(fx):
-    """date -> daily close of a currency pair (e.g. USD/INR)."""
+def fx_rates(fx, mult=1.0):
+    """date -> daily close of a currency pair (e.g. USD/INR), x mult (gold: $/oz -> Rs/10 g)."""
     if not fx:
         return None
     try:
         df = yf_frame(fx, "1y", "1d")
-        return {ts.date(): float(r["Close"]) for ts, r in df.iterrows()}
+        return {ts.date(): float(r["Close"]) * mult for ts, r in df.iterrows()}
     except Exception as e:  # noqa
         log.warning("FX %s failed: %s", fx, e)
         return {}
@@ -375,12 +392,12 @@ def candle_path(name, mcx=False):
     return os.path.join(CFG["DATA_DIR"], "candles.csv" if name == "NIFTY" else f"candles_{name}{'_mcx' if mcx else ''}.csv")
 
 
-def load_history(name, ticker, fx=None, sess=None):
+def load_history(name, ticker, fx=None, sess=None, mult=1.0):
     """Last 60 days of 5-min candles (Yahoo) merged with our own saved candles (real MCX candles win)."""
     sess = sess or SESS_EQ
     out = {}
     try:
-        rates = fx_rates(fx)
+        rates = fx_rates(fx, mult)
         for c in yahoo_rows(yf_frame(ticker, "60d", "5m"), sess, rates):
             out[c["t"]] = c
         log.info("%s: loaded %d candles from Yahoo", name, len(out))
@@ -399,11 +416,11 @@ def load_history(name, ticker, fx=None, sess=None):
     return [out[k] for k in sorted(out)]
 
 
-def load_hourly(ticker, fx=None, sess=None):
+def load_hourly(ticker, fx=None, sess=None, mult=1.0):
     """6 months of 1-hour candles (Yahoo) for the long chart."""
     sess = sess or SESS_EQ
     try:
-        out = yahoo_rows(yf_frame(ticker, "6mo", "1h"), sess, fx_rates(fx), tf=60)
+        out = yahoo_rows(yf_frame(ticker, "6mo", "1h"), sess, fx_rates(fx, mult), tf=60)
         log.info("%s: loaded %d hourly candles", ticker, len(out))
         return agg(out, 60, sess["open"])
     except Exception as e:  # noqa
@@ -1141,6 +1158,9 @@ def trail_lock(profit):
 
 def tgt_text(tr):
     """Target line of an entry message."""
+    if tr.get("tgt_why"):
+        return (f"Target (spot): <b>{tr['tgt']:,.2f}</b> = {tr['tgt_why']}. Books if price halts there; "
+                f"if it breaks, stays in with a tight stop to the next level")
     if CFG["EXIT_MODE"] == "target":
         return f"Target (spot): <b>{tr['tgt']:,.2f}</b>   R:R 1:{CFG['RR']:g}"
     return (f"No fixed target: the stop trails (1:{CFG['RR']:g} level {tr['tgt']:,.2f}; "
@@ -1287,7 +1307,26 @@ def tg_parts(text, limit=3900):
     return parts + [cur] if cur else parts
 
 
+TG_SENT = {}          # text -> when it was last sent: the exact same message is not sent again within TG_REPEAT_MINUTES
+TG_LOCK = threading.Lock()
+
+
+def tg_repeat(text, chat):
+    """True if this exact message already went to this chat within TG_REPEAT_MINUTES (then it is skipped)."""
+    now, key = time.time(), (chat, text)
+    with TG_LOCK:
+        for k in [k for k, v in TG_SENT.items() if now - v > CFG["TG_REPEAT_MINUTES"] * 60]:
+            del TG_SENT[k]
+        if key in TG_SENT:
+            return True
+        TG_SENT[key] = now
+        return False
+
+
 def tg_text(text, chat=None):
+    if tg_repeat(text, chat):
+        log.info("Telegram: same message again, not sent: %s", text[:60].replace("\n", " "))
+        return
     print("\n" + text.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
     tok = CFG["TELEGRAM_TOKEN"]
     for cid in ([chat] if chat else chat_ids()):
@@ -1305,11 +1344,16 @@ def tg_text(text, chat=None):
 
 
 def tg_photo(png, caption, chat=None):
+    if tg_repeat(caption, chat):
+        log.info("Telegram: same message again, not sent: %s", caption[:60].replace("\n", " "))
+        return
     print("\n" + caption.replace("<b>", "").replace("</b>", "").replace("<i>", "").replace("</i>", "") + "\n")
     tok = CFG["TELEGRAM_TOKEN"]
     if not tok:
         return
     if not png:
+        with TG_LOCK:
+            TG_SENT.pop((chat, caption), None)        # tg_text checks it again
         tg_text(caption, chat)
         return
     cap = caption if len(caption) <= 1000 else caption[:990] + "…"
@@ -1472,7 +1516,7 @@ class Paper:
         with self.lock:
             if self.find(bot.pkey):
                 return ""
-            step, qty = bot.inst["step"], bot.inst["lot"] * CFG["LOTS"]
+            step, qty = bot.inst["step"], bot.inst["lot"] * tr.get("lots", CFG["LOTS"])
             strike = round(tr["entry"] / step) * step
             prem = self.ltp(bot, strike, tr["side"])
             prem_in = prem + CFG["PAPER_SLIP"] if prem else None
@@ -1663,7 +1707,7 @@ class Bot:
         self.chain_t = 0           # when the option chain was last updated
         self.sell_req = None       # entry time of the trade the user asked to sell (done at the next price)
         self.mcx_ratio = None      # crude: MCX price / (WTI x USD/INR), once the broker gives an MCX price
-        self.src = "WTI × USD/INR (estimate)" if name == "CRUDEOIL" else None
+        self.src = "WTI × USD/INR (estimate)" if name == "CRUDEOIL" else self.inst.get("src")
         self.paper = None          # simulated account, shared by all bots
         self.cur = None
         self.lock = threading.Lock()
@@ -1672,6 +1716,7 @@ class Bot:
         self.status_sig, self.status_sent = None, 0    # last status sent, so the same one never repeats
         self.wait_sent, self.tl_sent = set(), {}       # "don't enter before 10:00" once a day; trendline alerts spaced out
         self.dh = []                                   # first day-high / day-low breaks waiting for the next candle
+        self.booked = None                             # profit booked at a level today: no trade that side until it breaks
         self.a_cs = []
         self.old60 = []            # 1-hour candles older than our 5-min history
         self.vcache = {}
@@ -1717,18 +1762,26 @@ class Bot:
                 events.append(self.close_trade(c["c"], "Bias flipped " + ("bearish" if a["bias"] == -1 else "bullish"), c["t"]))
 
         if self.trade and not sqoff:
+            m = self.res_check(c, a)
+            if m:
+                events.append(m)
+        if self.trade and not sqoff:
             m = self.candle_trail(c, a)
             if m:
                 events.append(m)
         if CFG["DH_RULE"]:
             self.dh_arm(w, a)
+        self.res_rebreak(w, a)
 
         # trendline breaks (the chart marks every one; Telegram at most once per TL_ALERT_GAP_MINUTES per line)
         for ev in a["tl_events"]:
             self.tl_marks.append({"t": c["t"], "kind": ev})
             if (c["t"] - self.tl_sent.get(ev, dt.datetime.min)).total_seconds() < CFG["TL_ALERT_GAP_MINUTES"] * 60:
                 continue
-            self.tl_sent[ev] = c["t"]
+            line = round((a["sv"] if ev == "sup" else a["rv"]) or 0)
+            if self.tl_sent.get(ev + "_line") == (c["t"].date(), line):
+                continue                               # the same line broken again: already told
+            self.tl_sent[ev], self.tl_sent[ev + "_line"] = c["t"], (c["t"].date(), line)
             if ev == "sup":
                 events.append(f"⚠️ <b>{self.name}: SUPPORT TRENDLINE BROKEN</b> at {c['c']:,.2f} (line {fmt(a['sv'])})\nCE side weak - watch for PE on retest")
             else:
@@ -1739,7 +1792,8 @@ class Bot:
         in_or = a["inor"] and not self.demo
         for side in () if paused() or not strat_on(1) else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
-            setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or
+            setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
+                and not self.res_blocked(side, c["t"].date())
             if not setup or not enter:
                 continue
             if early:
@@ -1754,6 +1808,7 @@ class Bot:
             lo = side.lower()
             self.trade = {"side": side, "t": c["t"], "entry": c["c"], "open": True, "sl": a["sl_" + lo],
                           "tgt": a["tgt_" + lo], "why": a["why_" + lo], "rs": a["rs_" + lo], "r0": abs(c["c"] - a["sl_" + lo])}
+            self.set_res(self.trade)
             self.trades.append(self.trade)
             self.status = f"{side} running ({a['why_' + lo]})"
             self.signal_now = side
@@ -1862,7 +1917,7 @@ class Bot:
         tried = self.__dict__.setdefault("dh_tried", set())
         for side, broke, lvl, trig, stop in (("CE", c["h"] > hi, hi, c["h"], c["l"] - 0.1 * atr),
                                              ("PE", c["l"] < lo, lo, c["l"], c["h"] + 0.1 * atr)):
-            if not broke or (c["t"].date(), side) in tried:
+            if not broke or (c["t"].date(), side) in tried or self.res_blocked(side, c["t"].date()):
                 continue
             tried.add((c["t"].date(), side))           # only the first break of the day counts
             self.dh = [x for x in self.dh if x["side"] != side]
@@ -1884,9 +1939,27 @@ class Bot:
             self.dh.remove(x)
             if (px - trig) * d > 0.5 * x["atr"]:
                 continue                               # opened too far past it: don't chase
-            self.dh_enter(x, px, now, "next candle went above the breaking candle's high" if d == 1
-                          else "next candle went below the breaking candle's low")
+            self.dh_enter(x, px, now, ("re-entry after the booked level broke" if x.get("re") else
+                                       "next candle went above the breaking candle's high") if d == 1 else
+                          ("re-entry after the booked level broke" if x.get("re") else
+                           "next candle went below the breaking candle's low"))
             break
+
+    def dh_text(self):
+        """Dashboard: where the day-high rule stands today."""
+        if self.name in CFG["DH_SKIP"]:
+            return f"Off for {self.name} (DH_SKIP)"
+        if self.booked:
+            b = self.booked
+            return f"Profit booked at {b['level']:,.0f}: no {b['side']} until it breaks (then a smaller lot)"
+        if self.dh:
+            x = self.dh[-1]
+            return f"{x['side']}: break seen, buy above {x['trig']:,.0f} on the next candle (SL {x['stop']:,.0f})"
+        m = self.macd15()
+        day = (self.cs[-1]["t"] if self.cs else now_ist()).date()
+        done = [s for s in ("CE", "PE") if (day, s) in self.__dict__.get("dh_tried", set())]
+        return (f"Waiting for the first break after {self.sess['entry_from']:%H:%M}" if not done else "Used today: " + ", ".join(done)) + \
+            ("" if m is None else f"  |  15-min MACD {'above' if m > 0 else 'below'} signal")
 
     def macd15(self):
         """15-min MACD minus its signal line (finished 15-min candles), or None."""
@@ -1900,7 +1973,8 @@ class Bot:
     def dh_enter(self, x, px, t, why):
         side, d = x["side"], 1 if x["side"] == "CE" else -1
         risk = (px - x["stop"]) * d
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        lots = max(1, int(CFG["LOTS"] * CFG["RE_LOT_PCT"] / 100)) if x.get("re") else CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"] * lots
         vols = [c.get("v") or 0 for c in self.cs[-3:]]
         skip = None
         if self.trade:
@@ -1929,7 +2003,10 @@ class Bot:
             return
         lvl = "day high" if d == 1 else "day low"
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": x["stop"], "tgt": px + d * CFG["RR"] * risk,
-                      "why": f"First break of the {lvl} {x['level']:,.0f}, {why}", "rs": risk * per_pt, "r0": risk}
+                      "why": (f"Booked level {x['level']:,.0f} broken, {why} (smaller lot)" if x.get("re") else
+                              f"First break of the {lvl} {x['level']:,.0f}, {why}"), "rs": risk * per_pt, "r0": risk,
+                      "lots": lots}
+        self.set_res(self.trade)
         self.trades.append(self.trade)
         self.signal_now = side
         if LIVE and not self.demo:
@@ -1943,11 +2020,120 @@ class Bot:
             f"Option: {atm:.0f} {side} (ATM)" + (f"  exp {self.expiry}" if self.expiry else ""),
             f"Setup: {tr['why']} (5-min). No entry on the breaking candle (it can be a fake break); "
             f"15-min MACD {'above' if d == 1 else 'below'} its signal.",
+            *([f"Smaller size: {lots} lot (profit already booked today)"] if x.get("re") else []),
             f"SL (spot): <b>{tr['sl']:,.2f}</b> ({'low' if d == 1 else 'high'} of the breaking candle)   " + tgt_text(tr),
-            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"Approx. loss if SL hits ({lots} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
         if not self.demo:
             tg_photo(self.png, msg)
+
+    # ---- Strategy 1 targets = resistance (CE) / support (PE): 15-min and 1-hr swing points, yesterday's and the
+    # day before's high (low). Price halts there -> book. Price breaks it -> stay in with a tight stop, next level.
+    def res_mode(self):
+        return self.strat == 1 and CFG["S1_EXIT"] == "res"
+
+    @staticmethod
+    def swings(bars, k=2):
+        hs, ls = [], []
+        for i in range(k, len(bars) - k):
+            w = bars[i - k:i + k + 1]
+            if bars[i]["h"] == max(x["h"] for x in w):
+                hs.append(bars[i]["h"])
+            if bars[i]["l"] == min(x["l"] for x in w):
+                ls.append(bars[i]["l"])
+        return hs, ls
+
+    def res_levels(self, side, px, t, atr):
+        """[(level, label)] beyond px (CE: above, PE: below), nearest first; levels closer than 0.25 ATR are merged
+        (the daily one wins, then 1-hr, then 15-min)."""
+        d = 1 if side == "CE" else -1
+        cs = [c for c in self.cs[-75 * 6:] if c["t"] <= t]
+        rank = {"15-min": 0, "1-hr": 1}
+        raw = []
+        for bars, lab in ((agg(cs[-75 * 3:], 15, self.sess["open"]), "15-min"), (agg(cs, 60, self.sess["open"]), "1-hr")):
+            hs, ls = self.swings(bars)
+            raw += [(v, lab) for v in (hs if d == 1 else ls)]
+        for k, x in enumerate(self.prior_levels(t.date())):
+            raw.append((x[0] if d == 1 else x[1], ("yesterday's " if k == 0 else "2-days-ago ") + ("high" if d == 1 else "low")))
+        out = []
+        for v, lab in sorted({r for r in raw if (r[0] - px) * d > 0}, key=lambda r: r[0] * d):
+            if out and abs(v - out[-1][0]) < 0.25 * atr:
+                if rank.get(lab, 2) > rank.get(out[-1][1], 2):
+                    out[-1] = (v, lab)
+                continue
+            out.append((v, lab))
+        return out
+
+    def set_res(self, tr):
+        if not self.res_mode():
+            return
+        d = 1 if tr["side"] == "CE" else -1
+        r0 = tr.get("r0") or abs(tr["entry"] - tr["sl"]) or 1
+        atr = (self.a or {}).get("atr") or r0
+        lv = [list(x) for x in self.res_levels(tr["side"], tr["entry"], tr["t"], atr)
+              if (x[0] - tr["entry"]) * d >= CFG["RES_MIN_R"] * r0]
+        if not lv:
+            lv = [[tr["entry"] + d * CFG["RR"] * r0, f"1:{CFG['RR']:g} level (no resistance found)"]]
+        tr["res"] = lv
+        tr["tgt"], tr["tgt_why"] = lv[0]
+
+    def res_check(self, c, a):
+        """Candle close: did price halt at the target level (book) or break it (tight stop, next level)?"""
+        tr = self.trade
+        if not tr or not self.res_mode() or not a:
+            return None
+        if "res" not in tr:
+            self.set_res(tr)
+        lv, d, atr = tr["res"], 1 if tr["side"] == "CE" else -1, a["atr"] or 1
+        if not lv:
+            return None
+        lvl, lab = lv[0]
+        word = "" if lab.startswith("1:") else " resistance" if d == 1 else " support"
+        if ((c["h"] if d == 1 else c["l"]) - lvl) * d < -0.15 * atr:
+            return None                                # not there yet
+        if (c["c"] - lvl) * d > 0:                     # closed beyond it: broken, stay in with a tight stop
+            lv.pop(0)
+            tr["caution"] = True
+            if lv:
+                tr["tgt"], tr["tgt_why"] = lv[0]
+            else:
+                tr["tgt_why"] = "no more levels: the stop trails"
+            return (f"{self.tag}\n🚀 <b>{self.name} {tr['side']}: {lab}{word} {lvl:,.0f} broken</b> - staying in with a "
+                    f"tight stop (under the last 2 candles).\n" +
+                    (f"Next target: {lv[0][1]} {lv[0][0]:,.0f}" if lv else "No more levels: the stop keeps trailing."))
+        if (c["c"] - tr["entry"]) * d <= 0:
+            return None                                # halted but not in profit: the stop decides
+        day = c["t"].date()
+        self.booked = {"side": tr["side"], "level": lvl, "day": day}
+        return self.close_trade(c["c"], f"Profit booked: price halted at {lab}{word} {lvl:,.0f}", c["t"])
+
+    def res_blocked(self, side, day):
+        b = getattr(self, "booked", None)
+        return bool(b and b["side"] == side and b["day"] == day)
+
+    def res_rebreak(self, w, a):
+        """After a booking at a level: no new trade on that side until a candle closes beyond that level; then the
+        next candle may re-enter (smaller lot) above that candle's high."""
+        b, c = getattr(self, "booked", None), w[-1]
+        if not b:
+            return
+        if b["day"] != c["t"].date():
+            self.booked = None
+            return
+        d = 1 if b["side"] == "CE" else -1
+        if (c["c"] - b["level"]) * d <= 0:
+            return
+        self.booked = None
+        atr = a["atr"] or 1
+        self.dh = [x for x in self.dh if x["side"] != b["side"]]
+        self.dh.append({"side": b["side"], "level": b["level"], "trig": c["h"] if d == 1 else c["l"],
+                        "stop": c["l"] - 0.1 * atr if d == 1 else c["h"] + 0.1 * atr, "atr": atr, "re": True,
+                        "until": c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1)), "day": c["t"].date(), "t": c["t"]})
+
+    def res_text(self, px, t, atr, n=3):
+        """Dashboard: the next resistance levels above the price."""
+        lv = self.res_levels("CE", px, t, atr)[:n] if self.cs else []
+        return "  |  ".join(f"{lab.replace(' high', '')} {v:,.0f}" for v, lab in lv) or "-"
 
     # ---- resistance of the last 2 days
     def prior_levels(self, day):
@@ -2022,7 +2208,8 @@ class Bot:
             return None
         tr["sl_said"] = new
         return (f"{self.tag}\n🔒 <b>{self.name} {tr['side']}: trailing SL moved to {new:,.2f}</b> ({why})\n"
-                + (f"Locks about ₹{lock:,.0f} (1 lot, estimate). " if lock >= 0 else "") + "Trade stays open; no fixed target.")
+                + (f"Locks about ₹{lock:,.0f} (1 lot, estimate). " if lock >= 0 else "") +
+                (f"Target {tr['tgt']:,.2f} ({tr['tgt_why']})." if tr.get("tgt_why") else "Trade stays open; no fixed target."))
 
     def tick_exits(self, lo, hi=None, t=None, op=None, live=True):
         """SL / target check on every price (lo/hi = candle range in demo, op = its open for gaps)."""
@@ -2044,7 +2231,7 @@ class Bot:
         hi = lo if hi is None else hi
         msg = None
         stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else "Stoploss hit"
-        fixed = CFG["EXIT_MODE"] == "target"
+        fixed = CFG["EXIT_MODE"] == "target" and not self.res_mode()
         if tr["side"] == "CE":
             if lo <= tr["sl"]:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
@@ -2055,7 +2242,7 @@ class Bot:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif fixed and lo <= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
-        if not msg and CFG["BOOK_LEVELS"]:
+        if not msg and CFG["BOOK_LEVELS"] and not self.res_mode():
             msg = self.level_book(tr, lo, hi, t, live)
         if not msg:
             # after the stop check: within one candle the low may have come before the high
@@ -2108,7 +2295,8 @@ class Bot:
         tr["sl_said"] = new
         return (f"{self.tag}\n🔒 <b>{self.name} {tr['side']}: trailing SL moved to {new:,.2f}</b>\n"
                 f"Locks about ₹{lock:,.0f} profit (1 lot, estimate). Best so far {tr['best']:,.2f}" +
-                (f", target {tr['tgt']:,.2f}" if CFG["EXIT_MODE"] == "target" else ". No fixed target: the stop keeps trailing."))
+                (f", target {tr['tgt']:,.2f} ({tr['tgt_why']})" if tr.get("tgt_why") else
+                 f", target {tr['tgt']:,.2f}" if CFG["EXIT_MODE"] == "target" else ". No fixed target: the stop keeps trailing."))
 
     # ---- the ENTER / DON'T ENTER message (same order as the Pine script)
     def guide(self, a):
@@ -2209,9 +2397,14 @@ class Bot:
         if not force and CFG["STATUS_MODE"] != "every":
             if why.startswith("Market closed"):
                 return False
-            sig = (st, msg, self.a["bias"], self.trade and self.trade["side"])
-            if sig == self.status_sig or time.time() - self.status_sent < CFG["STATUS_GAP_MINUTES"] * 60:
-                return False
+            day = now_ist().date()
+            sig = (day, st, msg, self.a["bias"] if st == 1 else 0, self.trade and self.trade["side"],
+                   self.trade and self.trade["t"])
+            seen = self.__dict__.setdefault("status_seen", set())
+            if sig == self.status_sig or sig in seen or time.time() - self.status_sent < CFG["STATUS_GAP_MINUTES"] * 60:
+                return False                           # nothing new: the same state was already sent today
+            seen.add(sig)
+            self.status_seen = {x for x in seen if x[0] == day}
             self.status_sig = sig
         self.status_sent = time.time()
         with self.lock:
@@ -2395,17 +2588,20 @@ class Bot:
             ["Entry (spot)", fmt(tr["entry"]) if tr else "-", "w"],
             ["Stoploss (spot)", (fmt(tr["sl"]) + (f"  trailing, locks ₹{tr['lock']:,.0f}" if tr.get("lock") is not None else ""))
              if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
-            ["Target (spot)", fmt(tr["tgt"]) if tr else "-", "up"],
+            ["Target (spot)", (fmt(tr["tgt"]) + (f"  {tr['tgt_why']}" if tr.get("tgt_why") else "")) if tr else "-", "up"],
             [f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']})", f"{rs_now:,.0f}  " + ("TOO HIGH - skip/reduce" if rs_now > CFG["MAX_RISK"] else "OK"),
              "dn" if rs_now > CFG["MAX_RISK"] else "up"],
             ["Est. delta reward Rs", f"{rw:,.0f}   R:R 1:{CFG['RR']:g}", "up"],
             ["Spot SL points", f"{fmt(abs(tr['entry'] - tr['sl']) if tr else cur_risk)}  (ATR {fmt(a['atr'])})", "w"],
             ["Resistance", fmt(a["res"]), "dn"],
+            *([["S1 targets above", self.res_text(a["price"], self.cs[-1]["t"] if self.cs else now_ist(), a["atr"] or 1), "dn"]]
+              if self.res_mode() else []),
             ["Support", fmt(a["sup"]), "up"],
             ["Psychology", f"{a['psy_below']:,.0f} / {a['psy_above']:,.0f}", "nt"],
             *([["Price source", self.src, "up" if self.mcx_ratio and self.src.startswith("MCX") else "or"]] if self.src else []),
             ["Entry rule", f"DON'T ENTER BEFORE {self.sess['entry_from']:%H:%M} - wait" if early
              else f"After {self.sess['entry_from']:%H:%M} - entries allowed", "or" if early else "up"],
+            *([["S1 day-high rule", self.dh_text(), "or" if self.booked else "w"]] if CFG["DH_RULE"] else []),
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
             ["5-min candle", a["pattern"], "w"],
             ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],
@@ -2799,7 +2995,7 @@ def walk(n, px, seed, sess=None):
 def run_demo_all(candles=900, notify_last=40):
     global SCAN_ROWS, PAPER
     PAPER = Paper() if CFG["PAPER"] else None        # in memory only: demo never touches the real paper file
-    start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000, "CRUDEOIL": 5600}
+    start_px = {"NIFTY": 26000, "BANKNIFTY": 58000, "FINNIFTY": 27000, "SENSEX": 85000, "CRUDEOIL": 5600, "GOLD": 130000}
     for j, name in enumerate(CFG["SYMBOLS"]):
         bot = BOTS[name] = Bot(name, demo=True)
         bot.paper = PAPER
@@ -2847,6 +3043,7 @@ NEWS_FEEDS = {
                "https://www.moneycontrol.com/rss/marketreports.xml").split(",") if x],
     "crude": [x for x in E("NEWS_CRUDE_FEEDS", GN + "%22crude+oil%22+price+when:1d,"
               "https://economictimes.indiatimes.com/markets/commodities/rssfeeds/1808152121.cms").split(",") if x],
+    "gold": [x for x in E("NEWS_GOLD_FEEDS", GN + "%22gold+price%22+when:1d").split(",") if x],
 }
 # headline keywords -> rough mood (+ = good for prices, - = bad). Simple and transparent, not a forecast.
 MOOD_WORDS = {
@@ -2864,6 +3061,12 @@ MOOD_WORDS = {
                "lower", "slide", "slides", "glut", "surplus", "build", "inventories rise", "stocks rise",
                "output hike", "raise output", "boost output", "demand worries", "weak demand", "ceasefire",
                "bearish", "tumble", "tumbles", "sink", "sinks"}),
+    "gold": ({"rise", "rises", "rally", "jump", "jumps", "surge", "surges", "gain", "gains", "higher", "record",
+              "safe haven", "safe-haven", "rate cut", "weak dollar", "dollar falls", "tension", "tensions", "war",
+              "central bank buying", "bullish"},
+             {"fall", "falls", "drop", "drops", "slump", "slumps", "plunge", "plunges", "decline", "declines", "lower",
+              "slide", "slides", "strong dollar", "dollar rises", "rate hike", "profit booking", "profit-taking",
+              "ceasefire", "bearish", "tumble", "tumbles", "sink", "sinks"}),
 }
 _news_cache = {}
 
@@ -3047,11 +3250,12 @@ def news_loop():
 
 # ============================================================ Telegram commands
 ALIASES = {"crude": "CRUDEOIL", "crudeoil": "CRUDEOIL", "oil": "CRUDEOIL", "bank": "BANKNIFTY", "bn": "BANKNIFTY",
+           "gold": "GOLD", "goldm": "GOLD",
            "fin": "FINNIFTY", "nifty50": "NIFTY"}
 HELP = ("🤖 <b>Commands</b>\n"
         "/status - one-line view of every symbol\n"
         "/news - headlines + which side (CE / PE) fits now\n"
-        "/nifty /banknifty /finnifty /sensex /crude - full status with chart\n"
+        "/nifty /banknifty /finnifty /sensex /crude /gold - full status with chart\n"
         "/paper - paper trading results\n"
         "/pause - stop new BUY calls (owner only); /resume - start them again\n"
         "/liveoff - switch live trading off; /exitall - sell every live position (owner only)\n"
@@ -3228,8 +3432,8 @@ class Feed:
                 if oc:
                     bot.pcr, bot.chain, bot.expiry = oc["pcr"], oc["chain"], oc["expiry"]
                     bot.chain_t = time.time()
-            bot.cs = load_history(name, inst["yahoo"], inst.get("fx"), bot.sess)
-            bot.old60 = load_hourly(inst["yahoo"], inst.get("fx"), bot.sess)
+            bot.cs = load_history(name, inst["yahoo"], inst.get("fx"), bot.sess, inst.get("mult", 1.0))
+            bot.old60 = load_hourly(inst["yahoo"], inst.get("fx"), bot.sess, inst.get("mult", 1.0))
             if bot.cs:
                 bot.on_close(notify=False, enter=False)     # the last candle is old: never enter on it
             if bot.paper:
@@ -3268,12 +3472,13 @@ class Feed:
                     continue
                 if not was_open:
                     tg_text(f"📡 {bot.name} started {now:%d-%b %H:%M} IST (MCX hours, price: "
-                            f"{'MCX futures from your broker' if CFG['MCX_FROM_BROKER'] and LIVE and LIVE.broker else 'WTI x USD/INR estimate'})")
+                            f"{'MCX futures from your broker' if bot.name == 'CRUDEOIL' and CFG['MCX_FROM_BROKER'] and LIVE and LIVE.broker else bot.src or 'estimate'}"
+                            f"; new trades from {bot.sess['entry_from']:%H:%M})")
                     was_open = True
                 if t0 - fx[0] >= 300 or fx[1] is None:
                     fx = (t0, yahoo_last(bot.inst["fx"]) or fx[1])
                 usd = yahoo_last(bot.inst["yahoo"])
-                est = usd * fx[1] if usd and fx[1] else None
+                est = usd * fx[1] * bot.inst.get("mult", 1.0) if usd and fx[1] else None
                 mcx = self.mcx_price(bot)
                 if mcx and est and bot.mcx_ratio is None:
                     ratio = mcx[0] / est
@@ -3295,7 +3500,8 @@ class Feed:
 
     def mcx_price(self, bot):
         """(price, contract) from the broker, or None. After a failure, waits a minute before asking again."""
-        if not (CFG["MCX_FROM_BROKER"] and LIVE and LIVE.broker) or time.time() < getattr(self, "mcx_wait", 0):
+        if bot.name != "CRUDEOIL" or not (CFG["MCX_FROM_BROKER"] and LIVE and LIVE.broker) or \
+                time.time() < getattr(self, "mcx_wait", 0):   # the broker feed is wired for crude only
             return None
         try:
             got = LIVE.mcx_ltp()

@@ -1,4 +1,4 @@
-# Niftybot — option buying bot for NIFTY, BANKNIFTY, FINNIFTY, SENSEX and MCX crude oil
+# Niftybot — option buying bot for NIFTY, BANKNIFTY, FINNIFTY, SENSEX, MCX crude oil and MCX gold
 
 Server version of the "CE/PE Option Buying Helper v14" TradingView indicator. It reads live prices
 (NSE every second; SENSEX from Yahoo every 5 s; crude oil = WTI × USD/INR from Yahoo every 5 s,
@@ -13,10 +13,21 @@ a chart picture and shows a TradingView-style web dashboard.
 - PE is the mirror (first break of the day low, 15-min MACD below its signal). After a winning exit a later new break may
   give a fresh entry. Volume is checked only where the feed has volume (index candles have none).
 
-## Exits for all trades (`EXIT_MODE=trail`)
-- No fixed target: the 1:2 level is shown, but the trade is not closed there.
-- Once the trade has moved 1 × its risk, the stop trails under the lowest low of the last 3 candles (CE; over the highest high for PE).
-- When price runs `STRETCH_ATR` (3) ATR past VWAP, the stop locks 90% of the open profit.
+## Strategy 1 targets = resistance (`S1_EXIT=res`)
+- The target is the next **resistance** at least 1 × the risk away: 15-min and 1-hr swing highs, yesterday's high and the
+  high of 2 days ago (PE: the supports / lows). The dashboard shows them in **S1 targets above**.
+- Price **halts** there (touches it, the candle closes back below): **profit booked**, whole trade.
+- Price **breaks** it (closes above): the trade stays open with a **tight stop** (under the last 2 candles) and the next
+  level becomes the target. The stop keeps trailing (₹ steps and candle trail) all the way.
+- After a booking: **no new trade on that side** until a candle closes above the booked level. Then the next candle may
+  re-enter above that candle's high with a **smaller size** (`RE_LOT_PCT=50` % of `LOTS`, at least 1 lot), so the booked
+  profit is not given back. `S1_EXIT=off` goes back to the exits below.
+
+## Exits for Strategy 2 and manual trades (`EXIT_MODE=trail`)
+- No fixed target: the 1:2 level is shown, but the trade is not closed there. The stop trails by the ₹ steps of `TRAIL_STEPS`.
+- Optional candle trail (`TRAIL_START_R=1`, off by default = 99): once the trade has moved 1 × its risk, the stop trails
+  under the lowest low of the last 3 candles (CE; over the highest high for PE). Off because it cut winners in the 60-day test.
+- Optional stretch lock (`STRETCH_ATR=3`, off by default = 99): when price runs that far past VWAP, the stop locks 90% of the profit.
 - **Resistance of the last 2 days** (`BOOK_LEVELS=1`): a CE books 100% at the high of 2 days ago (where the earlier fall
   started) if it is above the entry; when price passes yesterday's high it does not sell, the stop just trails under the last
   2 candles. PE uses the lows. After a winning exit a fresh entry may come again.
@@ -80,8 +91,9 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
 
 ## Telegram
 - BUY CE / BUY PE / EXIT / WAIT (before 10 AM) / trendline broken — each with a chart picture
-- **Fewer messages:** the status goes out only when the side or state changes (`STATUS_MODE=change`, at most every 15 min, never
-  when closed); "don't enter before 10:00" once a day; trendline breaks at most every 30 min; news only with new headlines; the
+- **Only new messages:** the exact same message is never sent twice within `TG_REPEAT_MINUTES` (120). The status goes out
+  only when the state is new: each state at most once a day (`STATUS_MODE=change`, at most every 15 min, never when closed);
+  trendline alerts only for a new line; "don't enter before 10:00" once a day; trendline breaks at most every 30 min; news only with new headlines; the
   evening option message only when there's an idea; the paper summary once a day. BUY / EXIT / SL / target alerts are never held back.
 - **Status update** (`STATUS_SYMBOLS`): ENTER / DON'T ENTER + reason, market type, bias, PCR, support/resistance, psychological levels
 - **Expiry-day momentum alert** (after 12:30 on the index's expiry day): breaks the day's high or low with trend,
@@ -211,6 +223,10 @@ Test with fake data: `venv/bin/python nifty_bot.py --test` (Telegram) or `DASH_P
   your broker (front month; Dhan needs its Data API, Zerodha needs today's login). Older candles are scaled to the MCX level, so
   the chart doesn't jump. The table's **Price source** row says which is used. Without a broker, price = WTI crude (NYMEX) × USD/INR. It tracks MCX
   closely, but not to the rupee. No option premiums or PCR for crude. Check the real price in your broker app before trading.
+- **MCX hours:** crude and gold take new trades only from 16:00 (`MCX_ENTRY_FROM`), until 23:00.
+- **Gold:** price = COMEX gold (GC=F) × USD/INR ÷ 31.1035 × 10 × 1.06 (import duty), per 10 g: an estimate, a few % off MCX.
+  Paper only (no live orders). Lot 10 = GOLDM 100 g (`GOLD_LOT`). In the 60-day test gold lost on the day-high rule and on
+  Strategy 2, so both are off for gold by default (`DH_SKIP=GOLD`, `S2_SKIP=CRUDEOIL,GOLD`); Strategy 1's main signals run.
   Crude entries: 10:00–23:00, square-off 23:20.
 - SENSEX has no PCR and uses TWAP instead of VWAP, because NSE doesn't publish BSE data.
 - Lot sizes in `INSTRUMENTS` (NIFTY 65, BANKNIFTY 30, FINNIFTY 60, SENSEX 20) change from time to time. Verify them.

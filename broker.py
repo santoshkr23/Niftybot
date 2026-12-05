@@ -366,6 +366,8 @@ class LiveDesk:
         c, t = self.cfg, self.today_stats()
         if not self.enabled():
             return "live trading is off"
+        if bot_name not in KITE_EXCH:
+            return f"live trading is not set up for {bot_name} (paper only)"
         if bot_name == "CRUDEOIL" and not c.get("LIVE_MCX"):
             return "live crude is off (LIVE_MCX=0)"
         if self.open_positions(bot_name):

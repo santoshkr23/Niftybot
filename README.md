@@ -13,6 +13,15 @@ a chart picture and shows a TradingView-style web dashboard.
 - PE is the mirror (first break of the day low, 15-min MACD below its signal). After a winning exit a later new break may
   give a fresh entry. Volume is checked only where the feed has volume (index candles have none).
 
+## Strategy 3: MCX range break (`STRATEGY3=1`, crude and gold, paper only)
+- Strategy 1 and 2 don't trade crude or gold (`S1_SKIP`, `S2_SKIP`). Strategy 3 does.
+- The **16:00-18:30 range** (before the US session) is marked; Telegram sends it at 18:30 with both trigger prices.
+- The **first time price crosses it** between 18:30 and 22:00: BUY CE above the range high (PE below the low), at that
+  price, inside the candle. SL = other side of the range, target 1.5 × risk (`S3_RR`), the ₹ steps trail too. One try a day.
+- Dashboard: row **S3 MCX range**, and a 📙 Strategy 3 ON/OFF button in the Paper panel. Chart markers say "S3".
+- 60-day test: +₹62,973 (crude +₹24,405, gold +₹38,568), 94 trades, 72% won. It can lose on news spikes: on 4 Dec gold
+  broke down first at 18:30 and then jumped up at 19:00 (US data), so that day was a loss.
+
 ## Strategy 1: box cross (`BOX_RULE=1`)
 - When the last 2 hours of 5-min candles (`BOX_BARS=24`, same day) sit in a tight box (no taller than `BOX_MAX` (8) × the
   average candle before it), the bot waits at the box edges: **BUY CE the moment price crosses the box high** (PE: the low),

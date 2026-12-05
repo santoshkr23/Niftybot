@@ -130,6 +130,16 @@ CFG = {
     "STRATEGY2": E("STRATEGY2", "1") == "1",
     # symbols Strategy 2 skips (60-day test: crude lost about Rs 40,000 on Strategy 2)
     "S2_SKIP": {x.strip().upper() for x in E("S2_SKIP", "CRUDEOIL,GOLD").split(",") if x.strip()},
+    # Strategy 1 leaves these alone (MCX has its own Strategy 3)
+    "S1_SKIP": {x.strip().upper() for x in E("S1_SKIP", "CRUDEOIL,GOLD").split(",") if x.strip()},
+    # Strategy 3 (paper only): MCX range break. Range S3_FROM-S3_TO, entry on the first cross until S3_LAST.
+    "STRATEGY3": E("STRATEGY3", "1") == "1",
+    "S3_SYMBOLS": {x.strip().upper() for x in E("S3_SYMBOLS", "CRUDEOIL,GOLD").split(",") if x.strip()},
+    "S3_FROM": dt.time(*map(int, E("S3_FROM", "16:00").split(":"))),
+    "S3_TO": dt.time(*map(int, E("S3_TO", "18:30").split(":"))),
+    "S3_LAST": dt.time(*map(int, E("S3_LAST", "22:00").split(":"))),
+    "S3_RR": float(E("S3_RR", "1.5")),
+    "S3_MAX_RISK": float(E("S3_MAX_RISK", "0")),           # Rs at the stop for 1 lot; 0 = no limit
     "S2_MIN_RISK_ATR": float(E("S2_MIN_RISK_ATR", "0.5")),   # stop closer than this x ATR(15m) = skip
     "S2_MAX_TGT_ATR": float(E("S2_MAX_TGT_ATR", "3")),       # target further than this x ATR(15m) = skip
     "S2_MAX_IV": float(E("S2_MAX_IV", "30")),                # ATM option IV above this = skip (where NSE gives it)
@@ -1252,13 +1262,13 @@ def set_strat(n, on, who):
         if strat_on(n) == on:
             return False
         p = os.path.join(CFG["DATA_DIR"], "strategies.json")
-        cur = {k: strat_on(k) for k in ("1", "2")}
+        cur = {k: strat_on(k) for k in ("1", "2", "3")}
         cur[str(n)] = on
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(cur, by=who, at=now_ist().isoformat(timespec="seconds")), f)
         os.replace(p + ".tmp", p)
     log.info("strategy %s %s by %s", n, "on" if on else "off", who)
-    tag = "📘 <b>STRATEGY 1</b>" if n == 1 else "📗 <b>STRATEGY 2</b>"
+    tag = {1: "📘 <b>STRATEGY 1</b>", 2: "📗 <b>STRATEGY 2</b>", 3: "📙 <b>STRATEGY 3 (MCX)</b>"}[n]
     tg_text(f"{tag} switched <b>{'ON' if on else 'OFF'}</b>" +
             ("" if on else "\nNo new entries from it. Open trades still get their SL, target and exit alerts."))
     return True
@@ -1706,6 +1716,7 @@ class Bot:
         self.pkey = name                                # paper trades are filed under this (Strategy 2: NAME-S2)
         self.s2 = None                                 # the Strategy 2 bot on the same prices
         self.man = None                                # trades bought by hand from the chart (paper)
+        self.s3 = None                                 # Strategy 3 (MCX range break, paper)
         self.sess = self.inst["sess"]
         self.demo = demo
         self.exp_alerts = {}
@@ -1806,7 +1817,7 @@ class Bot:
         # entries (none while paused)
         day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
-        for side in () if paused() or not strat_on(1) else ("CE", "PE"):
+        for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
             setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
                 and not self.res_blocked(side, c["t"].date())
@@ -1841,6 +1852,10 @@ class Bot:
             self.s2.step(notify, enter)
             if self.s2.paper:
                 self.s2.paper.mark(self.s2.pkey, c["t"])
+        if self.s3:
+            self.s3.step(notify, enter)
+            if self.s3.paper:
+                self.s3.paper.mark(self.s3.pkey, c["t"])
         if self.man:
             self.man.step(notify)
             if self.man.paper:
@@ -1915,12 +1930,14 @@ class Bot:
             self.box_tick(lo, hi, t, op)
         if self.s2:
             self.s2.on_tick(lo, hi, t, op, live)
+        if self.s3:
+            self.s3.on_tick(lo, hi, t, op, live)
         if self.man:
             self.man.on_tick(lo, hi, t, op, live)
 
     def all_bots(self):
-        """This symbol's bots: Strategy 1, Strategy 2, manual."""
-        return [b for b in (self, self.s2, self.man) if b]
+        """This symbol's bots: Strategy 1, Strategy 2, Strategy 3, manual."""
+        return [b for b in (self, self.s2, self.s3, self.man) if b]
 
     # ---- first break of the day high / day low after 10:00 (Strategy 1)
     def dh_arm(self, w, a):
@@ -1930,7 +1947,8 @@ class Bot:
         c = w[-1]
         self.dh = [x for x in self.dh if x["until"] > c["t"] and x["day"] == c["t"].date()]
         today = [x for x in w if x["t"].date() == c["t"].date()]
-        if len(today) < 2 or self.name in CFG["DH_SKIP"] or (not self.demo and c["t"].time() < self.sess["entry_from"]):
+        if len(today) < 2 or self.name in CFG["DH_SKIP"] or self.name in CFG["S1_SKIP"] or \
+                (not self.demo and c["t"].time() < self.sess["entry_from"]):
             return
         hi, lo, atr = max(x["h"] for x in today[:-1]), min(x["l"] for x in today[:-1]), a["atr"] or 1
         until = c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1))
@@ -1970,7 +1988,7 @@ class Bot:
         """After each candle close: is there a tight box (height <= BOX_MAX x the average candle of the 20 before it)?"""
         self.box = None
         n, c = CFG["BOX_BARS"], w[-1]
-        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"] or len(w) < n + 20:
+        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"] or self.name in CFG["S1_SKIP"] or len(w) < n + 20:
             return
         box = w[-n:]
         if box[0]["t"].date() != c["t"].date() or (self.box_used and box[0]["t"] <= self.box_used):
@@ -2044,7 +2062,7 @@ class Bot:
             tg_photo(self.png, msg)
 
     def box_text(self):
-        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"]:
+        if not CFG["BOX_RULE"] or self.name in CFG["BOX_SKIP"] or self.name in CFG["S1_SKIP"]:
             return "Off"
         x = self.box
         if not x:
@@ -2053,8 +2071,8 @@ class Bot:
 
     def dh_text(self):
         """Dashboard: where the day-high rule stands today."""
-        if self.name in CFG["DH_SKIP"]:
-            return f"Off for {self.name} (DH_SKIP)"
+        if self.name in CFG["DH_SKIP"] or self.name in CFG["S1_SKIP"]:
+            return f"Off for {self.name}"
         if self.booked:
             b = self.booked
             return f"Profit booked at {b['level']:,.0f}: no {b['side']} until it breaks (then a smaller lot)"
@@ -2348,7 +2366,7 @@ class Bot:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif fixed and lo <= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
-        if not msg and CFG["BOOK_LEVELS"] and not self.res_mode():
+        if not msg and CFG["BOOK_LEVELS"] and not self.res_mode() and not tr.get("fixed"):
             msg = self.level_book(tr, lo, hi, t, live)
         if not msg:
             # after the stop check: within one candle the low may have come before the high
@@ -2423,6 +2441,9 @@ class Bot:
         elif paused():
             st, msg = 1, "CALLS PAUSED"
             why = "New BUY calls are paused. Press Start on the dashboard or send /resume"
+        elif self.strat == 1 and self.name in CFG["S1_SKIP"]:
+            st, msg = 1, "STRATEGY 3 (MCX) ONLY"
+            why = f"Strategy 1 doesn't trade {self.name}. Strategy 3: " + (self.s3.text() if self.s3 else "off")
         elif not strat_on(1):
             st, msg = 1, "STRATEGY 1 OFF"
             why = "Strategy 1 is switched off on the dashboard (Paper panel)" + (" - Strategy 2 still runs" if self.s2 and strat_on(2) else "")
@@ -2607,6 +2628,7 @@ class Bot:
         markers = []
         # Strategy 1 trades, then Strategy 2 trades (labelled "S2", entry line in purple)
         both = [(tr, "") for tr in self.trades] + [(tr, "S2 ") for tr in (self.s2.trades if self.s2 else [])] + \
+               [(tr, "S3 ") for tr in (self.s3.trades if self.s3 else [])] + \
                [(tr, "MANUAL ") for tr in (self.man.trades if self.man else [])]
         for tr, pre in both:
             up = tr["side"] == "CE"
@@ -2709,6 +2731,7 @@ class Bot:
              else f"After {self.sess['entry_from']:%H:%M} - entries allowed", "or" if early else "up"],
             *([["S1 day-high rule", self.dh_text(), "or" if self.booked else "w"]] if CFG["DH_RULE"] else []),
             ["S1 box", self.box_text(), "or" if self.box else "w"],
+            *([["S3 MCX range", self.s3.text(), "or" if self.s3.rng and not self.s3.rng["used"] else "w"]] if self.s3 else []),
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
             ["5-min candle", a["pattern"], "w"],
             ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],
@@ -2998,9 +3021,100 @@ class Strategy2(Bot):
             tg_photo(self.base.png, msg)
 
 
+class Strategy3(Strategy2):
+    """MCX (crude, gold), paper only: the 16:00-18:30 range (before the US session) is marked; the first time price
+    crosses it between 18:30 and 22:00 -> BUY CE above the range high (PE below the low), at that price, inside the
+    candle. SL = other side of the range, target S3_RR (1.5) x risk, one trade a day. The Rs steps trail too."""
+    strat, tag, strat_name = 3, "📙 <b>STRATEGY 3 (MCX)</b>", "Strategy 3 (MCX)"
+
+    def __init__(self, base):
+        super().__init__(base)
+        self.pkey = base.name + "-S3"
+        self.rng = None                                # today's range: {"day", "hi", "lo", "used"}
+
+    def step(self, notify=True, enter=True):
+        if not self.cs:
+            return
+        c = self.cs[-1]
+        if self.day != c["t"].date():
+            if self.trade and self.day is not None:
+                self.out(self.close_trade(self.cs[-2]["c"] if len(self.cs) > 1 else c["c"], "Square-off time", self.cs[-2]["t"]), notify)
+            self.day, self.losses = c["t"].date(), 0
+        if self.trade and not self.demo and c["t"].time() >= self.sess["sqoff"]:
+            self.out(self.close_trade(c["c"], "Square-off time", c["t"]), notify)
+        day = c["t"].date()
+        if (self.rng is None or self.rng["day"] != day) and \
+                (c["t"] + dt.timedelta(minutes=CFG["TF_MIN"])).time() >= CFG["S3_TO"] and c["t"].time() < CFG["S3_LAST"]:
+            rg = [x for x in self.cs[-200:] if x["t"].date() == day and CFG["S3_FROM"] <= x["t"].time() < CFG["S3_TO"]]
+            if len(rg) >= 6:
+                self.rng = {"day": day, "hi": max(x["h"] for x in rg), "lo": min(x["l"] for x in rg), "used": False}
+                if notify and enter and not self.demo and strat_on(3) and not paused():
+                    self.out(f"{self.tag}\n📐 <b>{self.name}: today's range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}</b> "
+                             f"({CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M})\nBUY CE if price goes above {self.rng['hi']:,.0f}, "
+                             f"BUY PE if it goes below {self.rng['lo']:,.0f} (until {CFG['S3_LAST']:%H:%M}). Paper.", notify)
+
+    def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        had = self.trade
+        self.tick_exits(lo, hi, t, op, live)
+        x, now = self.rng, t or now_ist()
+        if (had and not self.trade) or self.trade or not x or x["used"] or x["day"] != now.date():
+            return
+        if not self.demo and not (CFG["S3_TO"] <= now.time() < CFG["S3_LAST"]):
+            return
+        hi_ = lo if hi is None else hi
+        seen = (op if op is not None else lo) if hi is not None else lo
+        for d, lvl, sl in ((1, x["hi"], x["lo"]), (-1, x["lo"], x["hi"])):
+            if ((hi_ if d == 1 else lo) - lvl) * d > 0:
+                x["used"] = True                       # one try a day
+                self.enter3(d, lvl if (seen - lvl) * d <= 0 else seen, sl, now)
+                return
+
+    def enter3(self, d, px, sl, t):
+        side, risk = ("CE" if d == 1 else "PE"), (px - sl) * d
+        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        skip = None
+        if paused() or not strat_on(3):
+            skip = "calls paused / Strategy 3 off"
+        elif day_stop(t.date(), self):
+            skip = "daily stop"
+        elif risk <= 0:
+            skip = "no room"
+        elif CFG["S3_MAX_RISK"] and risk * per_pt > CFG["S3_MAX_RISK"]:
+            skip = f"risk ₹{risk * per_pt:,.0f} above S3_MAX_RISK"
+        if skip:
+            log.info("%s S3 %s skipped: %s", self.name, side, skip)
+            return
+        self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG["S3_RR"] * risk,
+                      "why": f"MCX range break: {'above' if d == 1 else 'below'} the {CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M} "
+                             f"range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}", "rs": risk * per_pt, "r0": risk, "fixed": True}
+        self.trades.append(self.trade)
+        note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
+        tr = self.trade
+        msg = "\n".join([
+            self.tag,
+            f"{'🟢 <b>BUY CE (Call)</b>' if side == 'CE' else '🔴 <b>BUY PE (Put)</b>'} — {self.name} {px:,.2f} (paper)",
+            f"Option: {round(px / self.inst['step']) * self.inst['step']:.0f} {side} (ATM)",
+            f"Setup: {tr['why']}",
+            f"SL (spot): <b>{tr['sl']:,.2f}</b> (other side of the range)   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
+            f"R:R 1:{CFG['S3_RR']:g}",
+            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
+        if not self.demo:
+            self.out(msg, True)
+
+    def text(self):
+        x = self.rng
+        if not CFG["STRATEGY3"]:
+            return "Off"
+        if not x or x["day"] != (self.cs[-1]["t"].date() if self.cs else None):
+            return f"Range forms {CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M}"
+        return (f"Range {x['lo']:,.0f} - {x['hi']:,.0f}: " +
+                ("used today" if x["used"] else f"CE above {x['hi']:,.0f}, PE below {x['lo']:,.0f} (till {CFG['S3_LAST']:%H:%M})"))
+
+
 class Manual(Strategy2):
     """Option bought by hand from the chart (paper only): same stop and trailing as the strategies."""
-    strat, tag, strat_name = 3, "✋ <b>MANUAL BUY</b>", "Manual (chart)"
+    strat, tag, strat_name = 4, "✋ <b>MANUAL BUY</b>", "Manual (chart)"
 
     def __init__(self, base):
         super().__init__(base)
@@ -3063,6 +3177,9 @@ def attach_s2(bot):
     if CFG["STRATEGY2"] and bot.name not in CFG["S2_SKIP"] and getattr(bot, "s2", None) is None:
         bot.s2 = Strategy2(bot)
         bot.s2.paper = bot.paper
+    if CFG["STRATEGY3"] and bot.name in CFG["S3_SYMBOLS"] and getattr(bot, "s3", None) is None:
+        bot.s3 = Strategy3(bot)
+        bot.s3.paper = bot.paper
     if getattr(bot, "man", None) is None:
         bot.man = Manual(bot)
         bot.man.paper = bot.paper
@@ -3547,6 +3664,8 @@ class Feed:
                 bot.paper.restore(bot)
             if bot.s2 and bot.s2.paper:
                 bot.s2.paper.restore(bot.s2)
+            if bot.s3 and bot.s3.paper:
+                bot.s3.paper.restore(bot.s3)
             if bot.man and bot.man.paper:
                 bot.man.paper.restore(bot.man)
         if LIVE:
@@ -3804,7 +3923,8 @@ def start_web():
         d["symbols"] = list(BOTS)
         d["paper"] = PAPER.view() if PAPER else None
         d["paused"] = paused()
-        d["strategies"] = {"1": strat_on(1), "2": strat_on(2), "s2_ready": bool(CFG["STRATEGY2"]),
+        d["strategies"] = {"1": strat_on(1), "2": strat_on(2), "3": strat_on(3), "s3_ready": bool(CFG["STRATEGY3"]),
+                           "s2_ready": bool(CFG["STRATEGY2"]),
                            "s2_skip": sorted(CFG["S2_SKIP"])}
         return send(d)
 
@@ -3915,10 +4035,10 @@ def start_web():
         if not ok():
             return jsonify({"error": "login"}), 401
         body = button_body()
-        if not body or body.get("n") not in (1, 2) or not isinstance(body.get("on"), bool):
+        if not body or body.get("n") not in (1, 2, 3) or not isinstance(body.get("on"), bool):
             return jsonify({"error": "bad request"}), 400
         set_strat(body["n"], body["on"], "dashboard")
-        return jsonify({"1": strat_on(1), "2": strat_on(2)})
+        return jsonify({"1": strat_on(1), "2": strat_on(2), "3": strat_on(3)})
 
     @app.route("/api/paper/auto", methods=["POST"])
     def paper_auto_api():

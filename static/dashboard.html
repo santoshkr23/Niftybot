@@ -405,10 +405,12 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>`;
-  const sw = (window.stNow && window.stNow.strategies) || {1: true, 2: true, s2_ready: true, s2_skip: []};
-  const sbtn = n => (n == 2 && !sw.s2_ready) ? `<button class="btn" disabled title="Set STRATEGY2=1 in nifty-bot.env">📗 Strategy 2: off in settings</button>`
-    : `<button class="btn ${sw[n] ? 'on' : 'off'}" data-strat="${n}" title="${sw[n] ? 'Click to stop new entries from this strategy' : 'Click to start this strategy again'}">${n == 1 ? '📘' : '📗'} Strategy ${n}: ${sw[n] ? 'ON' : 'OFF'}</button>`;
-  h += `<div class="ctl">${sbtn(1)}${sbtn(2)}<span class="mu" style="align-self:center">Off = no new entries from it; open trades still exit.` +
+  const sw = (window.stNow && window.stNow.strategies) || {1: true, 2: true, 3: true, s2_ready: true, s3_ready: true, s2_skip: []};
+  const icon = {1: '📘', 2: '📗', 3: '📙'}, label = {1: 'Strategy 1', 2: 'Strategy 2', 3: 'Strategy 3 (MCX)'};
+  const sbtn = n => (n == 2 && !sw.s2_ready) || (n == 3 && !sw.s3_ready)
+    ? `<button class="btn" disabled title="Set STRATEGY${n}=1 in nifty-bot.env">${icon[n]} ${label[n]}: off in settings</button>`
+    : `<button class="btn ${sw[n] ? 'on' : 'off'}" data-strat="${n}" title="${sw[n] ? 'Click to stop new entries from this strategy' : 'Click to start this strategy again'}">${icon[n]} ${label[n]}: ${sw[n] ? 'ON' : 'OFF'}</button>`;
+  h += `<div class="ctl">${sbtn(1)}${sbtn(2)}${sbtn(3)}<span class="mu" style="align-self:center">Off = no new entries from it; open trades still exit.` +
        `${sw.s2_ready && sw.s2_skip && sw.s2_skip.length ? ` Strategy 2 skips ${esc(sw.s2_skip.join(', '))}.` : ''}</span></div>`;
   h += '<div id="pstocks">' + (pStocksHtml || '') + '</div>';
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>

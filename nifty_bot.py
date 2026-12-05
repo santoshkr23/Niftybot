@@ -79,7 +79,7 @@ CFG = {
     "LOTS": int(E("LOTS", "1")),
     # lots per symbol (others: LOTS). Risk limits (MAX_RISK, DH_MAX_RISK, ...) stay per 1 lot.
     "LOTS_BY": {k.strip().upper(): int(v) for k, v in (x.split("=") for x in
-                E("LOTS_BY", "NIFTY=3,BANKNIFTY=3,FINNIFTY=3,SENSEX=3,CRUDEOIL=1,GOLD=2").split(",") if "=" in x)},
+                E("LOTS_BY", "NIFTY=3,BANKNIFTY=1,FINNIFTY=1,SENSEX=1,CRUDEOIL=1,GOLD=2").split(",") if "=" in x)},
     "DELTA": 0.5, "MAX_RISK": float(E("MAX_RISK", "3000")),
     # paper trading: every signal becomes a simulated trade, no real orders
     "PAPER": E("PAPER", "1") == "1",

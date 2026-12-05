@@ -77,6 +77,9 @@ CFG = {
     "COOL_BARS": 10,         # no same-side signal for N candles after a loss
     "EXIT_ON_FLIP": True,
     "LOTS": int(E("LOTS", "1")),
+    # lots per symbol (others: LOTS). Risk limits (MAX_RISK, DH_MAX_RISK, ...) stay per 1 lot.
+    "LOTS_BY": {k.strip().upper(): int(v) for k, v in (x.split("=") for x in
+                E("LOTS_BY", "NIFTY=3,BANKNIFTY=3,FINNIFTY=3,SENSEX=3,CRUDEOIL=1,GOLD=2").split(",") if "=" in x)},
     "DELTA": 0.5, "MAX_RISK": float(E("MAX_RISK", "3000")),
     # paper trading: every signal becomes a simulated trade, no real orders
     "PAPER": E("PAPER", "1") == "1",
@@ -150,6 +153,8 @@ CFG = {
     "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "5000")),
     # day target: once today's closed result (all symbols) reaches this, no new trades today - keep the profit. 0 = off
     "DAY_TARGET_RS": float(E("DAY_TARGET_RS", "5000")),
+    # after the daily stop / day target: setups still go to Telegram as info (no trade, no paper). 0 = silent
+    "STOP_ALERTS": E("STOP_ALERTS", "1") == "1",
     # trailing stop-loss in Rs for 1 trade: "profit:locked" steps; above the last step every extra TRAIL_ROUND
     # of profit locks TRAIL_ROUND more. Profit = spot points x DELTA x lot x LOTS.
     "TRAIL": E("TRAIL", "1") == "1",
@@ -230,7 +235,8 @@ INSTRUMENTS = {
              "psy": 500, "psy_major": 1000, "cheap": 100, "sess": SESS_MCX, "news": "gold",
              "src": "COMEX gold × USD/INR (estimate)"},
 }
-for _v in INSTRUMENTS.values():
+for _k, _v in INSTRUMENTS.items():
+    _v["lots"] = CFG["LOTS_BY"].get(_k, CFG["LOTS"])
     _v.setdefault("sess", SESS_EQ)
     _v.setdefault("news", "market")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
@@ -896,16 +902,17 @@ def analyze(cs, pcr=None, inst=None):
     risk_ce, risk_pe = price - sl_ce, sl_pe - price
     room_ce = (res is None or res - price >= risk_ce) and (rv is None or rtl["broken"] or rv <= price or rv - price >= risk_ce)
     room_pe = (sup is None or price - sup >= risk_pe) and (sv is None or stl["broken"] or sv >= price or price - sv >= risk_pe)
-    rs = lambda r: r * CFG["DELTA"] * inst["lot"] * CFG["LOTS"]
+    rs = lambda r: r * CFG["DELTA"] * inst["lot"] * inst.get("lots", CFG["LOTS"])
+    rs1 = lambda r: r * CFG["DELTA"] * inst["lot"]                 # risk limits are per 1 lot
     e21_3 = e21[i - 3] if e21[i - 3] is not None else e21[i]
     adx_ok = adx >= CFG["ADX_MIN"]
     reg_ok = regime not in (2, 3)
     ok_ce = dict(bias=bias == 1, regime=reg_ok and regime != -1, trigger=why_ce is not None, conf=c["c"] > p["h"],
                  slope=e21[i] > e21_3 and price > e21[i], adx=adx_ok, room=room_ce,
-                 risk=risk_ce > 0 and rs(risk_ce) <= CFG["MAX_RISK"], four=trend4 >= 3)
+                 risk=risk_ce > 0 and rs1(risk_ce) <= CFG["MAX_RISK"], four=trend4 >= 3)
     ok_pe = dict(bias=bias == -1, regime=reg_ok and regime != 1, trigger=why_pe is not None, conf=c["c"] < p["l"],
                  slope=e21[i] < e21_3 and price < e21[i], adx=adx_ok, room=room_pe,
-                 risk=risk_pe > 0 and rs(risk_pe) <= CFG["MAX_RISK"], four=trend4 <= -3)
+                 risk=risk_pe > 0 and rs1(risk_pe) <= CFG["MAX_RISK"], four=trend4 <= -3)
 
     # ---- trendline breakout: its own rules. ADX and the sideways filter lag behind a fresh break, and the
     # nearest swing level is usually the one being broken, so it skips them and uses only the big levels.
@@ -921,7 +928,7 @@ def analyze(cs, pcr=None, inst=None):
             ok = dict(bias=bias == 1, regime=regime not in (2, -1), trigger=True, conf=c["c"] > p["h"],
                       slope=e21[i] > e21_3 and price > e21[i],
                       room=all(x - price >= risk for x in big if x > price),
-                      risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 >= 3)
+                      risk=rs1(risk) <= CFG["MAX_RISK"], four=trend4 >= 3)
             if all(ok.values()):
                 ok_ce, why_ce, sl_ce, risk_ce = ok, "Trendline breakout", sl, risk
         if not all(ok_pe.values()) and fresh(stl, sv, -1) and red:
@@ -930,7 +937,7 @@ def analyze(cs, pcr=None, inst=None):
             ok = dict(bias=bias == -1, regime=regime not in (2, 1), trigger=True, conf=c["c"] < p["l"],
                       slope=e21[i] < e21_3 and price < e21[i],
                       room=all(price - x >= risk for x in big if x < price),
-                      risk=rs(risk) <= CFG["MAX_RISK"], four=trend4 <= -3)
+                      risk=rs1(risk) <= CFG["MAX_RISK"], four=trend4 <= -3)
             if all(ok.values()):
                 ok_pe, why_pe, sl_pe, risk_pe = ok, "Trendline breakout", sl, risk
 
@@ -1200,7 +1207,7 @@ def day_totals(day, bot=None):
             rows = [x["pnl"] for x in paper.closed() if x.get("t_out", "")[:10] == day.isoformat()]
     else:
         bots = list(BOTS.values()) + ([bot] if bot and bot not in BOTS.values() else [])
-        rows = [t["pts"] * CFG["DELTA"] * b.inst["lot"] * CFG["LOTS"] for b in bots for t in b.trades
+        rows = [t["pts"] * CFG["DELTA"] * b.inst["lot"] * t.get("lots", b.inst["lots"]) for b in bots for t in b.trades
                 if not t["open"] and t.get("exit_t") and t["exit_t"].date() == day]
     return sum(1 for v in rows if v < 0), sum(rows)
 
@@ -1539,7 +1546,7 @@ class Paper:
         with self.lock:
             if self.find(bot.pkey):
                 return ""
-            step, qty = bot.inst["step"], bot.inst["lot"] * tr.get("lots", CFG["LOTS"])
+            step, qty = bot.inst["step"], bot.inst["lot"] * tr.get("lots", bot.inst["lots"])
             strike = round(tr["entry"] / step) * step
             prem = self.ltp(bot, strike, tr["side"])
             prem_in = prem + CFG["PAPER_SLIP"] if prem else None
@@ -1821,6 +1828,10 @@ class Bot:
             ok = a["ok_" + side.lower()]
             setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
                 and not self.res_blocked(side, c["t"].date())
+            if not setup and not day_ok and enter and notify and all(ok.values()) and self.trade is None and \
+                    self.cool(side) and not in_or and not (early or late or sqoff):
+                lo_ = side.lower()
+                self.setup_alert(side, c["c"], a["sl_" + lo_], a["tgt_" + lo_], a["why_" + lo_], c["t"])
             if not setup or not enter:
                 continue
             if early:
@@ -1885,7 +1896,7 @@ class Bot:
             f"Option: {atm:.0f} {side}" + (f" @ ₹{ltp:.2f}" if ltp else "") + (f"  exp {self.expiry}" if self.expiry else ""),
             f"Setup: {tr['why']}",
             f"SL (spot): <b>{tr['sl']:,.2f}</b>   " + tgt_text(tr),
-            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             f"BIAS {a['score']:+d}/{CFG['BIAS_MAX']}   4-check {a['trend4']:+d}/4   PCR {fmt(a['pcr'])}",
             f"MARKET: {a['reg_txt']}  ({a['reg_det_plain']})",
             f"PDH (Previous Day High) {fmt(a['pdh'], 0)} | PDL (Previous Day Low) {fmt(a['pdl'], 0)}",
@@ -1934,6 +1945,19 @@ class Bot:
             self.s3.on_tick(lo, hi, t, op, live)
         if self.man:
             self.man.on_tick(lo, hi, t, op, live)
+
+    def setup_alert(self, side, px, sl, tgt, why, t):
+        """Daily stop / day target reached: the setup still goes to Telegram as info only - no trade, no paper trade."""
+        if self.demo or not CFG["STOP_ALERTS"]:
+            return
+        seen = self.__dict__.setdefault("alert_seen", set())
+        key = (t.date(), side, round(px, 1))
+        if key in seen:
+            return
+        seen.add(key)
+        reason = day_stop(t.date(), self) or f"{self.losses} losing trades today"
+        tg_text(f"{self.tag}\nℹ️ <b>{self.name}: setup BUY {side} at {px:,.2f}</b> - NOT taken: {reason}\n"
+                f"Setup: {why}\nSL (spot) {sl:,.2f}   Target (spot) {tgt:,.2f}\nNo trade, no paper trade. Info only.")
 
     def all_bots(self):
         """This symbol's bots: Strategy 1, Strategy 2, Strategy 3, manual."""
@@ -2015,7 +2039,7 @@ class Bot:
     def box_enter(self, d, px, sl, x, t):
         side = "CE" if d == 1 else "PE"
         risk = (px - sl) * d
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         skip = None
         if self.trade:
             skip = "already in a trade"
@@ -2031,9 +2055,11 @@ class Bot:
             skip = "profit already booked on this side today"
         elif risk <= 0:
             skip = "no room"
-        elif CFG["BOX_MAX_RISK"] and risk * per_pt > CFG["BOX_MAX_RISK"]:
+        elif CFG["BOX_MAX_RISK"] and risk * CFG["DELTA"] * self.inst["lot"] > CFG["BOX_MAX_RISK"]:
             skip = f"risk ₹{risk * per_pt:,.0f} above BOX_MAX_RISK"
         if skip:
+            if skip in ("daily stop", "2 losses today"):
+                self.setup_alert(side, px, sl, px + d * CFG["BOX_RR"] * risk, f"box break {x['lo']:,.0f} - {x['hi']:,.0f}", t)
             log.info("%s S1 box %s skipped: %s", self.name, side, skip)
             return
         lvl = x["hi"] if d == 1 else x["lo"]
@@ -2056,7 +2082,7 @@ class Bot:
             f"{x['lo']:,.0f} - {x['hi']:,.0f} (bought on the cross, not after the candle).",
             f"SL (spot): <b>{tr['sl']:,.2f}</b> (other side of the box)   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
             f"R:R 1:{CFG['BOX_RR']:g}",
-            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
         if not self.demo:
             tg_photo(self.png, msg)
@@ -2097,7 +2123,7 @@ class Bot:
     def dh_enter(self, x, px, t, why):
         side, d = x["side"], 1 if x["side"] == "CE" else -1
         risk = (px - x["stop"]) * d
-        lots = max(1, int(CFG["LOTS"] * CFG["RE_LOT_PCT"] / 100)) if x.get("re") else CFG["LOTS"]
+        lots = max(1, int(self.inst["lots"] * CFG["RE_LOT_PCT"] / 100)) if x.get("re") else self.inst["lots"]
         per_pt = CFG["DELTA"] * self.inst["lot"] * lots
         vols = [c.get("v") or 0 for c in self.cs[-3:]]
         skip = None
@@ -2113,8 +2139,8 @@ class Bot:
             skip = "cooling down after a loss"
         elif risk <= 0.3 * x["atr"]:
             skip = "stop too close"
-        elif risk * per_pt > CFG["DH_MAX_RISK"]:
-            skip = f"risk ₹{risk * per_pt:,.0f} above DH_MAX_RISK"
+        elif risk * CFG["DELTA"] * self.inst["lot"] > CFG["DH_MAX_RISK"]:
+            skip = f"risk ₹{risk * CFG['DELTA'] * self.inst['lot']:,.0f} per lot above DH_MAX_RISK"
         elif all(vols) and not vols[-1] >= vols[-2]:
             skip = "volume not rising"                 # only where the feed has volume (indices have none)
         elif CFG["DH_MACD"] and ((m15 := self.macd15()) is None or m15 * d <= 0):
@@ -2123,6 +2149,8 @@ class Bot:
                 (self.a["e9"][self.a["i"]] - self.a["e21"][self.a["i"]]) * d <= 0:
             skip = "EMA 9 not above EMA 21" if d == 1 else "EMA 9 not below EMA 21"
         if skip:
+            if skip in ("daily stop", "2 losses today"):
+                self.setup_alert(side, px, x["stop"], px + d * CFG["RR"] * risk, f"day-{'high' if d == 1 else 'low'} break, {why}", t)
             log.info("%s S1 day-%s re-entry %s skipped: %s", self.name, "high" if d == 1 else "low", side, skip)
             return
         lvl = "day high" if d == 1 else "day low"
@@ -2320,7 +2348,7 @@ class Bot:
         new = max(cands) if d == 1 else min(cands)
         if (new - tr["sl"]) * d <= 1e-9:
             return None                                # never loosen the stop
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         lock = (new - tr["entry"]) * d * per_pt
         tr["sl"] = new
         if lock >= 0:
@@ -2332,7 +2360,7 @@ class Bot:
             return None
         tr["sl_said"] = new
         return (f"{self.tag}\n🔒 <b>{self.name} {tr['side']}: trailing SL moved to {new:,.2f}</b> ({why})\n"
-                + (f"Locks about ₹{lock:,.0f} (1 lot, estimate). " if lock >= 0 else "") +
+                + (f"Locks about ₹{lock:,.0f} ({tr.get('lots', self.inst['lots'])} lot, estimate). " if lock >= 0 else "") +
                 (f"Target {tr['tgt']:,.2f} ({tr['tgt_why']})." if tr.get("tgt_why") else "Trade stays open; no fixed target."))
 
     def tick_exits(self, lo, hi=None, t=None, op=None, live=True):
@@ -2401,13 +2429,15 @@ class Bot:
             return None
         d = 1 if tr["side"] == "CE" else -1
         tr["best"] = best if tr.get("best") is None else (max if d == 1 else min)(tr["best"], best)
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"]       # the Rs steps are per 1 lot: more lots don't tighten the stop
+        lots = tr.get("lots", self.inst["lots"])
         lock = trail_lock((tr["best"] - tr["entry"]) * d * per_pt)
         if lock is None:
             return None
         new = tr["entry"] + d * lock / per_pt
         if (new - tr["sl"]) * d <= 1e-9:
             return None                              # never loosen the stop
+        lock *= lots
         tr["sl"], tr["lock"] = new, lock
         if self.paper:
             self.paper.trail(self.pkey, new, lock)
@@ -2418,7 +2448,7 @@ class Bot:
             return None
         tr["sl_said"] = new
         return (f"{self.tag}\n🔒 <b>{self.name} {tr['side']}: trailing SL moved to {new:,.2f}</b>\n"
-                f"Locks about ₹{lock:,.0f} profit (1 lot, estimate). Best so far {tr['best']:,.2f}" +
+                f"Locks about ₹{lock:,.0f} profit ({lots} lot, estimate). Best so far {tr['best']:,.2f}" +
                 (f", target {tr['tgt']:,.2f} ({tr['tgt_why']})" if tr.get("tgt_why") else
                  f", target {tr['tgt']:,.2f}" if CFG["EXIT_MODE"] == "target" else ". No fixed target: the stop keeps trailing."))
 
@@ -2473,7 +2503,7 @@ class Bot:
             elif (b == 1 and a["trend4"] < 3) or (b == -1 and a["trend4"] > -3):
                 why = (f"4-check (Trendline, VWAP, EMA 9/21, Prev close) is {a['trend4']:+d}/4 - need "
                        f"{'+3' if b == 1 else '-3'} to agree with the {'CE' if b == 1 else 'PE'} bias")
-            elif risk_rs > CFG["MAX_RISK"]:
+            elif risk_rs / self.inst["lots"] > CFG["MAX_RISK"]:
                 why = f"Estimated delta risk Rs {risk_rs:,.0f} is above your max {CFG['MAX_RISK']:,.0f} - wait for a pullback"
             elif not room:
                 why = (f"Too close to resistance {fmt(a['res'])} - no room to target" if b == 1
@@ -2679,7 +2709,7 @@ class Bot:
         cur_risk = a["risk_pe"] if b == -1 else a["risk_ce"]
         cur_rs = a["rs_pe"] if b == -1 else a["rs_ce"]
         rs_now = tr["rs"] if tr else cur_rs
-        rw = (abs(tr["tgt"] - tr["entry"]) if tr else cur_risk * CFG["RR"]) * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        rw = (abs(tr["tgt"] - tr["entry"]) if tr else cur_risk * CFG["RR"]) * CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         day_ok = self.losses < CFG["MAX_LOSSES_DAY"]
         all_n, all_rs = day_totals(now_ist().date(), self)
         stop_now = day_stop(now_ist().date(), self)
@@ -2717,8 +2747,8 @@ class Bot:
             ["Stoploss (spot)", (fmt(tr["sl"]) + (f"  trailing, locks ₹{tr['lock']:,.0f}" if tr.get("lock") is not None else ""))
              if tr else f"{fmt(a['sl_pe'] if b == -1 else a['sl_ce'])} (if entered now)", "dn"],
             ["Target (spot)", (fmt(tr["tgt"]) + (f"  {tr['tgt_why']}" if tr.get("tgt_why") else "")) if tr else "-", "up"],
-            [f"Est. delta risk ({CFG['LOTS']} x {self.inst['lot']})", f"{rs_now:,.0f}  " + ("TOO HIGH - skip/reduce" if rs_now > CFG["MAX_RISK"] else "OK"),
-             "dn" if rs_now > CFG["MAX_RISK"] else "up"],
+            [f"Est. delta risk ({self.inst['lots']} x {self.inst['lot']})", f"{rs_now:,.0f}  " + ("TOO HIGH - skip/reduce" if rs_now / self.inst["lots"] > CFG["MAX_RISK"] else "OK"),
+             "dn" if rs_now / self.inst["lots"] > CFG["MAX_RISK"] else "up"],
             ["Est. delta reward Rs", f"{rw:,.0f}   R:R 1:{CFG['RR']:g}", "up"],
             ["Spot SL points", f"{fmt(abs(tr['entry'] - tr['sl']) if tr else cur_risk)}  (ATR {fmt(a['atr'])})", "w"],
             ["Resistance", fmt(a["res"]), "dn"],
@@ -2974,16 +3004,18 @@ class Strategy2(Bot):
             skip = "stop too close (ATR)"
         elif CFG["RR"] * risk > CFG["S2_MAX_TGT_ATR"] * x["atr"]:
             skip = "target not realistic (ATR)"
-        elif risk * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"] > CFG["MAX_RISK"]:
+        elif risk * CFG["DELTA"] * self.inst["lot"] > CFG["MAX_RISK"]:
             skip = "risk above MAX_RISK"
         chk = self.chain_check(side, px)
         if not skip and chk.startswith("❌"):
             skip = chk[2:]
         if skip:
+            if skip in ("daily stop", "2 losses today"):
+                self.setup_alert(side, px, x["stop"], px + d * CFG["RR"] * risk, x["why"], t)
             log.info("%s S2 %s %s skipped: %s", self.name, side, x["why"], skip)
             return
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": x["stop"], "tgt": px + d * CFG["RR"] * risk,
-                      "why": x["why"], "rs": risk * CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"], "r0": risk}
+                      "why": x["why"], "rs": risk * CFG["DELTA"] * self.inst["lot"] * self.inst["lots"], "r0": risk}
         self.trades.append(self.trade)
         self.signal_now = side
         note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
@@ -2995,7 +3027,7 @@ class Strategy2(Bot):
             f"Option: {atm:.0f} {side} (ATM)" + (f"  exp {self.base.expiry}" if self.base.expiry else ""),
             f"Setup: {x['why']} (15-min chart)",
             f"SL (spot): <b>{tr['sl']:,.2f}</b>   " + tgt_text(tr),
-            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}   ATR(15m) {x['atr']:.1f}",
+            f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}   ATR(15m) {x['atr']:.1f}",
             chk, "<i>Paper test strategy. Not advice.</i>"] + ([note] if note else []))
         self.out(msg, True)
 
@@ -3071,7 +3103,7 @@ class Strategy3(Strategy2):
 
     def enter3(self, d, px, sl, t):
         side, risk = ("CE" if d == 1 else "PE"), (px - sl) * d
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         skip = None
         if paused() or not strat_on(3):
             skip = "calls paused / Strategy 3 off"
@@ -3079,9 +3111,11 @@ class Strategy3(Strategy2):
             skip = "daily stop"
         elif risk <= 0:
             skip = "no room"
-        elif CFG["S3_MAX_RISK"] and risk * per_pt > CFG["S3_MAX_RISK"]:
+        elif CFG["S3_MAX_RISK"] and risk * CFG["DELTA"] * self.inst["lot"] > CFG["S3_MAX_RISK"]:
             skip = f"risk ₹{risk * per_pt:,.0f} above S3_MAX_RISK"
         if skip:
+            if skip in ("daily stop", "2 losses today"):
+                self.setup_alert(side, px, sl, px + d * CFG["S3_RR"] * risk, "MCX range break", t)
             log.info("%s S3 %s skipped: %s", self.name, side, skip)
             return
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG["S3_RR"] * risk,
@@ -3097,7 +3131,7 @@ class Strategy3(Strategy2):
             f"Setup: {tr['why']}",
             f"SL (spot): <b>{tr['sl']:,.2f}</b> (other side of the range)   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
             f"R:R 1:{CFG['S3_RR']:g}",
-            f"Approx. loss if SL hits ({CFG['LOTS']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))
         if not self.demo:
             self.out(msg, True)
@@ -3151,7 +3185,7 @@ class Manual(Strategy2):
         px = b.cur["c"] if b.cur else b.cs[-1]["c"]
         d, atr = (1 if side == "CE" else -1), b.a["atr"] or 1
         risk = 1.5 * atr
-        per_pt = CFG["DELTA"] * self.inst["lot"] * CFG["LOTS"]
+        per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         t = now if not self.demo else b.cs[-1]["t"]
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": px - d * risk, "tgt": px + d * CFG["RR"] * risk,
                       "why": "Bought by hand from the chart", "rs": risk * per_pt, "r0": risk}

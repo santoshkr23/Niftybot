@@ -170,6 +170,16 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
   To start again: change `PAPER_RESET` to any new label and restart. The old file is kept as `paper.json.old-LABEL` and the account starts with `PAPER_CAPITAL`. The account was reset on 5 Dec 2026 for the new strategy.
 
+## Dashboard menus: Intraday and Long term
+- **Intraday** (indices and MCX options): chart, Strategy 1, 2 and 3, paper option trades. Every trade closes the same day. The strategies never trade stocks.
+- **Long term** (stocks): suggested long-term stocks, your paper stock portfolio with a verdict for each holding, and search for any NSE share.
+  - Every NIFTY 200 + defence stock gets company results from Yahoo (refreshed weekly in the background, saved in `fundamentals.json`):
+    quarterly sales and profit, latest quarter vs the same quarter last year, return on equity, debt / equity, 3-year profit and sales growth, P/E.
+  - Plus the chart: 50, 100 and 200-day EMA, 52-week high and low.
+  - Verdict: **Good long-term candidate** (at least 70% of the results checks pass and price is above the 200-day EMA),
+    **Good company, weak chart: wait**, or **Weak results**. The buy zone says whether price is near the 50 / 100-day EMA or stretched.
+  - Pass marks are at the top of `fundamentals.py`. Yahoo's results can be late or missing (shown as "results data old"). Ideas to research, not advice.
+
 ## Long-term stock screener (`STOCK_SCAN=1`)
 Checks finished **daily** candles for every NIFTY 200 stock, the NIFTY India Defence index and `DEFENCE_EXTRA`. The two index lists
 come from NSE and update on their own. Extra stocks can be added, but no list is guaranteed to cover every defence company.

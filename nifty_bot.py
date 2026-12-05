@@ -37,6 +37,7 @@ import requests
 import broker
 import stock_options
 import stock_scan
+import fundamentals
 
 # ============================================================ settings
 E = os.getenv
@@ -1425,6 +1426,7 @@ ARW = lambda v: "▲" if v > 0 else "▼" if v < 0 else "•"
 BOTS = {}
 PAPER = None               # simulated account (None = off)
 STOCKS = None              # long-term stock screener (None = off)
+FUND = None                # company results for the Long term menu (needs STOCKS)
 OPTIONS = None             # stock option ideas, paper test (None = off)
 LIVE = None                # real orders through the broker (None = not set up)
 
@@ -4233,6 +4235,60 @@ def start_web():
             return jsonify({"error": "Couldn't load prices. Try again in a few minutes."}), 502
         return send(STOCKS.public(sym, r)) if r else (jsonify({"error": "No NSE share found."}), 404)
 
+    def lt_held():
+        if not PAPER:
+            return {}
+        with PAPER.lock:
+            return {x["sym"]: x for x in PAPER.stocks if x["open"]}
+
+    @app.route("/api/longterm")
+    def longterm_api():
+        """Long term menu: every scanned stock with results + EMAs, best first, and the paper holdings."""
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        if not (STOCKS and FUND):
+            return send({"on": False})
+        rows = STOCKS.state["rows"]
+        out = [fundamentals.view(s, r["name"], r, FUND.get(s, fetch_now=False)) for s, r in rows.items()]
+        out = [dict(v, fund=None, q=(v["fund"] or {}).get("quarters", [])[-5:], roe=(v["fund"] or {}).get("roe"),
+                    q_yoy=(v["fund"] or {}).get("q_yoy"), q_basis=(v["fund"] or {}).get("q_basis"), defence=rows[v["sym"]]["defence"]) for v in out]
+        out.sort(key=lambda v: -v["rank"])
+        held = []
+        for s, x in lt_held().items():
+            r = rows.get(s)
+            if r is None:
+                try:
+                    r = STOCKS.info(s)
+                except Exception:  # noqa
+                    r = None
+            v = fundamentals.view(s, (r or {}).get("name", s), r or {}, FUND.get(s, fetch_now=False))
+            held.append({"sym": s, "qty": x["qty"], "px_in": x["px_in"], "verdict": v["verdict"], "cls": v["cls"],
+                         "zone": v["zone"], "fscore": v["fscore"], "fmax": v["fmax"], "price": v["price"]})
+        return send({"on": True, "date": STOCKS.state["date"], "rows": out, "held": held, "note": fundamentals.NOTE,
+                     **FUND.status(list(rows))})
+
+    @app.route("/api/longterm/stock")
+    def longterm_stock():
+        """One stock: results (fetched now if missing), EMAs, 52-week range, checks and verdict."""
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        sym = request.args.get("sym", "").upper()
+        if not (STOCKS and FUND):
+            return jsonify({"error": "The stock scanner is off (STOCK_SCAN=0)."}), 404
+        try:
+            r = STOCKS.info(sym)
+        except Exception as e:  # noqa
+            log.warning("stock %s: %s", sym, e)
+            return jsonify({"error": "Couldn't load prices. Try again in a few minutes."}), 502
+        if not r:
+            return jsonify({"error": "No NSE share found."}), 404
+        if r.get("e50") is None and r.get("e200") is None:        # saved by an older scan: check it now for the EMAs
+            try:
+                r = STOCKS.cached(("info", sym), lambda: STOCKS.check_now(sym))
+            except Exception:  # noqa
+                pass
+        return send(dict(fundamentals.view(sym, r["name"], r, FUND.get(sym)), held=sym in lt_held(), note=fundamentals.NOTE))
+
     @app.route("/stock.png")
     def stock_png():
         if not ok():
@@ -4273,6 +4329,7 @@ if __name__ == "__main__":
             OPTIONS = make_options()
         if CFG["STOCK_SCAN"]:                        # last saved scan and live search, no new scan
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
+            FUND = fundamentals.FundStore(CFG["DATA_DIR"])
         run_demo_all()
         with open(os.path.join(CFG["DATA_DIR"], "chart.png"), "wb") as f:
             f.write(BOTS["NIFTY"].png)
@@ -4288,6 +4345,8 @@ if __name__ == "__main__":
             PAPER = Paper(os.path.join(CFG["DATA_DIR"], "paper.json"))
         if CFG["STOCK_SCAN"]:
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
+            FUND = fundamentals.FundStore(CFG["DATA_DIR"])
+            threading.Thread(target=FUND.loop, args=(lambda: sorted(STOCKS.state["rows"]),), daemon=True).start()
         if CFG["LIVE_BROKER"]:
             LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
             if LIVE.state["on"]:

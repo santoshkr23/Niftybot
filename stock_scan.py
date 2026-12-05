@@ -163,6 +163,19 @@ def daily(ticker, rng="2y", now=None):
 
 
 # ------------------------------------------------------------ patterns
+def ema(x, n):
+    if len(x) < n:
+        return None
+    k, e = 2 / (n + 1), sum(x[:n]) / n
+    for v in x[n:]:
+        e += k * (v - e)
+    return e
+
+
+def emas(c):
+    return {"e50": ema(c, 50), "e100": ema(c, 100), "e200": ema(c, 200)}
+
+
 def sma(x, n, end=None):
     end = len(x) if end is None else end
     return sum(x[end - n:end]) / n if end >= n else None
@@ -272,7 +285,7 @@ def check(b, idx=None):
     pats = patterns(b)
     return {"price": price, "date": b[-1]["t"].isoformat(), "score": sum(tests.values()), "patterns": pats,
             "level": max(p[1] for p in pats) if pats else None, "support": min(x["l"] for x in b[-20:]),
-            "s50": s50, "s200": s200, "hi52": hi52, "rs": rs, "vol": vol,
+            "s50": s50, "s200": s200, "hi52": hi52, "lo52": min(x["l"] for x in b[-252:]), **emas(c), "rs": rs, "vol": vol,
             "yes": [k for k, v in tests.items() if v], "no": [k for k, v in tests.items() if not v],
             "pick": bool(pats) and sum(tests.values()) >= MIN_SCORE}
 
@@ -421,7 +434,8 @@ class StockScanner:
             c = [x["c"] for x in b]
             r = {"price": c[-1], "date": b[-1]["t"].isoformat(), "score": None, "patterns": [], "level": None,
                  "support": min(x["l"] for x in b[-20:]), "s50": sma(c, 50), "s200": sma(c, 200),
-                 "hi52": max(x["h"] for x in b), "rs": None, "vol": 0, "yes": [], "no": [], "pick": False}
+                 "hi52": max(x["h"] for x in b), "lo52": min(x["l"] for x in b[-252:]), **emas(c),
+                 "rs": None, "vol": 0, "yes": [], "no": [], "pick": False}
         stale = (idx[-1]["t"] - b[-1]["t"]).days > 0
         if stale:                                    # an old price must never look like a fresh breakout
             r = dict(r, patterns=[], level=None, pick=False)
@@ -553,7 +567,8 @@ class StockScanner:
         """One stock for the dashboard."""
         keep = ("name", "price", "date", "score", "level", "support", "s50", "s200", "hi52", "rs", "yes", "no",
                 "pick", "defence", "n200")
-        return dict({k: r[k] for k in keep}, sym=sym, stale=r.get("stale", False),
+        more = ("lo52", "e50", "e100", "e200")              # missing in scans saved by older versions
+        return dict({k: r[k] for k in keep}, **{k: r.get(k) for k in more}, sym=sym, stale=r.get("stale", False),
                     patterns=[{"name": n, "level": lv} for n, lv in r["patterns"]])
 
     def table(self):

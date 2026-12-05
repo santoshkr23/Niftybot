@@ -84,6 +84,8 @@ CFG = {
     # paper trading: every signal becomes a simulated trade, no real orders
     "PAPER": E("PAPER", "1") == "1",
     "PAPER_CAPITAL": float(E("PAPER_CAPITAL", "100000")),
+    # change this label to wipe the paper account once and start again with PAPER_CAPITAL (old file kept as paper.json.old-LABEL)
+    "PAPER_RESET": E("PAPER_RESET", "2026-12-05 new strategy"),
     "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
     "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
     "PAPER_LTP_SECONDS": 120,
@@ -1435,12 +1437,19 @@ class Paper:
         self.path, self.lock = path, threading.RLock()
         self.capital, self.trades, self.stocks = CFG["PAPER_CAPITAL"], [], []
         self.prices = {}                             # symbol -> (time, price) for the holdings view
+        self.reset = CFG["PAPER_RESET"]
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
                 self.capital, self.trades = float(d["capital"]), list(d["trades"])
                 self.stocks = list(d.get("stocks") or [])
+                if self.reset and d.get("reset") != self.reset:     # fresh start: keep the old file, begin again
+                    old = f"{path}.old-{re.sub(r'[^0-9A-Za-z]+', '-', self.reset).strip('-')}"
+                    os.replace(path, old)
+                    self.capital, self.trades, self.stocks = CFG["PAPER_CAPITAL"], [], []
+                    log.info("paper account reset (%s): old trades kept in %s, new balance ₹%,.0f", self.reset, old, self.capital)
+                    self.save()
             except (ValueError, KeyError, TypeError) as e:
                 bad = f"{path}.bad-{int(time.time())}"
                 os.replace(path, bad)                # keep the damaged file, never overwrite it
@@ -1452,7 +1461,8 @@ class Paper:
         try:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"capital": self.capital, "trades": self.trades, "stocks": self.stocks}, f, indent=1)
+                json.dump({"capital": self.capital, "trades": self.trades, "stocks": self.stocks, "reset": self.reset},
+                          f, indent=1)
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)

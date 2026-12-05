@@ -168,7 +168,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
-  To start again: stop the bot, rename `paper.json`, start the bot. `PAPER_CAPITAL` only applies to a new account.
+  To start again: change `PAPER_RESET` to any new label and restart. The old file is kept as `paper.json.old-LABEL` and the account starts with `PAPER_CAPITAL`. The account was reset on 5 Dec 2026 for the new strategy.
 
 ## Long-term stock screener (`STOCK_SCAN=1`)
 Checks finished **daily** candles for every NIFTY 200 stock, the NIFTY India Defence index and `DEFENCE_EXTRA`. The two index lists

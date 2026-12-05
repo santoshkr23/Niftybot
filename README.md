@@ -31,7 +31,10 @@ a chart picture and shows a TradingView-style web dashboard.
 
 ## Day target and loss stop
 - `DAY_TARGET_RS=5000`: once today's closed result across all symbols reaches ₹5,000, no new trades today (keep the profit).
-- `MAX_LOSS_RS_DAY=5000`: same after ₹5,000 lost. Open trades keep their SL / target / trail either way.
+- `MAX_LOSS_RS_DAY=5000`: same after ₹5,000 lost. Open trades keep their SL / target / trail either way, so a day can end
+  below -₹5,000 when several symbols are in trades at once (worst day in the 60-day test with 3 lots: -₹43k).
+- After either stop, setups still go to Telegram as **info only** ("NOT taken: ...") - no trade, no paper trade (`STOP_ALERTS=1`).
+- **Lots per symbol** (`LOTS_BY`): indices 3, crude 1, gold 2. Risk limits and the ₹ trail steps stay per 1 lot.
 - 60-day test, 1 lot: about ₹3,000 a day on average with both; ~29 of 67 days were losing days.
 
 ## Strategy 1 targets = resistance (`S1_EXIT=res`)

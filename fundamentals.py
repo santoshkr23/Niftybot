@@ -17,7 +17,8 @@ UA = {"User-Agent": "Mozilla/5.0"}
 URL = "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/"
 TYPES = ("quarterlyNetIncome", "quarterlyTotalRevenue", "annualNetIncome", "annualTotalRevenue",
          "annualStockholdersEquity", "annualTotalDebt", "annualOrdinarySharesNumber", "quarterlyOrdinarySharesNumber")
-KEEP_DAYS = 7            # results change once a quarter: refetch a stock after a week
+KEEP_HOURS = 12          # a stock fetched within this many hours is not fetched again
+RUN_AT = dt.time(17, 0)  # every day after this time (IST, after the 16:15 price scan) all results are fetched again
 OLD_RESULTS = 200        # latest quarter older than this many days = data out of date
 FINANCE = ("BANK", "FINANCE", "FINANCIAL", "FINSERV", "CAPITAL", "INSURANCE", "CREDIT", "HOUSING")
 
@@ -181,10 +182,11 @@ class FundStore:
                 self.data = json.load(f)
         except (OSError, ValueError):
             pass
+        self.run = self.data.pop("_run", None)       # date of the last full daily refresh
 
     def save(self):
         with self.lock:
-            blob = json.dumps(self.data)
+            blob = json.dumps(dict(self.data, _run=self.run))
         tmp = self.path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
@@ -195,7 +197,7 @@ class FundStore:
 
     def fresh(self, sym):
         x = self.data.get(sym)
-        return x and time.time() - x["at"] < KEEP_DAYS * 86400
+        return x and time.time() - x["at"] < KEEP_HOURS * 3600
 
     def get(self, sym, fetch_now=True):
         """Summary for one stock (fetched now when missing or old). None when Yahoo has nothing."""
@@ -214,7 +216,7 @@ class FundStore:
         return x["d"] if x else None
 
     def refresh(self, syms, pause=0.6):
-        """Fetch every stock whose saved results are older than a week."""
+        """Fetch every stock not fetched in the last KEEP_HOURS hours."""
         if self.busy:
             return
         self.busy = True
@@ -226,14 +228,27 @@ class FundStore:
         finally:
             self.busy = False
 
-    def loop(self, names_fn):
+    def due(self, now, syms):
+        """Fetch now? Every day after RUN_AT, and at once when some stock has no results yet."""
+        missing = any(s not in self.data for s in syms)
+        return missing or (now.time() >= RUN_AT and self.run != now.date().isoformat())
+
+    def loop(self, names_fn, now_fn):
         while True:
             try:
-                self.refresh(names_fn())
+                syms, now = names_fn(), now_fn()
+                if syms and self.due(now, syms):
+                    self.refresh(syms)
+                    if now.time() >= RUN_AT and all(self.data.get(s) for s in syms if s not in self.fail):
+                        self.run = now.date().isoformat()
+                        self.save()
+                        log.info("fundamentals: daily refresh done for %d stocks", len(syms))
             except Exception as e:  # noqa
                 log.warning("fundamentals loop: %s", e)
-            time.sleep(3600)
+            time.sleep(600)
 
     def status(self, syms):
         have = sum(1 for s in syms if self.data.get(s))
-        return {"have": have, "total": len(syms), "busy": self.busy}
+        at = max((self.data[s]["at"] for s in syms if self.data.get(s)), default=None)
+        return {"have": have, "total": len(syms), "busy": self.busy,
+                "fund_at": time.strftime("%d %b %H:%M", time.localtime(at)) if at else None}

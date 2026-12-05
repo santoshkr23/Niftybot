@@ -173,7 +173,8 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 ## Dashboard menus: Intraday and Long term
 - **Intraday** (indices and MCX options): chart, Strategy 1, 2 and 3, paper option trades. Every trade closes the same day. The strategies never trade stocks.
 - **Long term** (stocks): suggested long-term stocks, your paper stock portfolio with a verdict for each holding, and search for any NSE share.
-  - Every NIFTY 200 + defence stock gets company results from Yahoo (refreshed weekly in the background, saved in `fundamentals.json`):
+  - Prices and EMAs update every trading day after 16:15 (the stock scan). Company results are fetched again every day after 17:00
+    (about 3 minutes, in the background, saved in `fundamentals.json`). Every NIFTY 200 + defence stock gets:
     quarterly sales and profit, latest quarter vs the same quarter last year, return on equity, debt / equity, 3-year profit and sales growth, P/E.
   - Plus the chart: 50, 100 and 200-day EMA, 52-week high and low.
   - Verdict: **Good long-term candidate** (at least 70% of the results checks pass and price is above the 200-day EMA),

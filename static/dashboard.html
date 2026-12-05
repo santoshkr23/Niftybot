@@ -847,8 +847,9 @@ function renderLT(){
   const d = ltData;
   if (!d) return;
   if (!d.on) { $('ltinfo').textContent = 'Off: needs the stock scanner (STOCK_SCAN=1).'; $('ltres').innerHTML = ''; return; }
-  $('ltinfo').textContent = `${d.total} stocks (NIFTY 200 + defence), prices from ${d.date || '-'} · results loaded for ${d.have} of ${d.total}` +
-    (d.busy ? ' (loading the rest in the background)' : '');
+  $('ltinfo').textContent = `${d.total} stocks (NIFTY 200 + defence) · prices from ${d.date || '-'} (updated every trading day after 16:15)` +
+    ` · results for ${d.have} of ${d.total}${d.fund_at ? ', last fetched ' + d.fund_at : ''} (fetched again every day after 17:00)` +
+    (d.busy ? ' · updating now' : '');
   $('ltnote').textContent = d.note;
   const want = $('lf').value, k = $('ls').value;
   const key = {rank: v => v.rank, q: v => v.q_yoy == null ? -1e9 : v.q_yoy, pe: v => v.pe == null ? -1e9 : -v.pe,

@@ -4346,7 +4346,7 @@ if __name__ == "__main__":
         if CFG["STOCK_SCAN"]:
             STOCKS = stock_scan.StockScanner(CFG["DATA_DIR"], CFG["DEFENCE_EXTRA"])
             FUND = fundamentals.FundStore(CFG["DATA_DIR"])
-            threading.Thread(target=FUND.loop, args=(lambda: sorted(STOCKS.state["rows"]),), daemon=True).start()
+            threading.Thread(target=FUND.loop, args=(lambda: sorted(STOCKS.state["rows"]), now_ist), daemon=True).start()
         if CFG["LIVE_BROKER"]:
             LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
             if LIVE.state["on"]:

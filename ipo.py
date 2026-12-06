@@ -9,6 +9,7 @@ Ideas to research, not advice. Past IPOs do not promise future ones.
 import datetime as dt
 import json
 import logging
+import html
 import os
 import re
 import statistics as st
@@ -107,6 +108,59 @@ def performance(sym, price, listed):
             "now": rows[-1][2], "now_date": rows[-1][0].isoformat()}
 
 
+# Grey market premium: UNOFFICIAL (dealers' quotes collected by a public website). Shown for information only,
+# never used in the verdict. Read every 15 minutes from one public page (its robots.txt allows it).
+GMP_URL = "https://ipowatch.in/ipo-grey-market-premium-latest-ipo-gmp/"
+GMP_SITE = "ipowatch.in"
+GMP_EVERY = 900
+# Telegram: ONE message per IPO, only when it is good on both: "Apply" verdict (official demand) and GMP at least this %
+ALERT_GMP_PCT = float(os.environ.get("IPO_ALERT_GMP_PCT", "15"))
+ALERT_SME = os.environ.get("IPO_ALERT_SME", "0") == "1"     # SME IPOs are high risk: no alert unless switched on
+FINAL_AT = dt.time(15, 30)   # on the last day institutions have mostly bid by now; UPI cut-off is 5 PM
+BROWSER = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"}
+DROP = {"limited", "ltd", "india", "the", "and", "co", "company", "corporation", "corp", "ipo"}
+
+
+def name_key(s):
+    """Company name -> comparable key: 'TMC Transformers (India) Limited' -> 'tmc transformers'."""
+    words = [w for w in re.split(r"[^a-z0-9]+", (s or "").lower().replace("&", " and ")) if w and w not in DROP]
+    return " ".join(words[:3])
+
+
+def parse_gmp(page):
+    """[{name, gmp (Rs, None = no quote), pct, band, dates, kind, status, updated}] from the GMP table."""
+    out = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) < 9 or not cells[0]:
+            continue
+        g = re.search(r"([+\-−]?)\s*₹\s*([\d,\.]+)", cells[1])
+        p = re.search(r"([+\-−]?)\s*([\d\.]+)\s*%", cells[4])
+        sign = lambda m: -1 if m.group(1) in ("-", "−") else 1
+        out.append({"name": cells[0], "gmp": sign(g) * float(g.group(2).replace(",", "")) if g else None,
+                    "pct": sign(p) * float(p.group(2)) if p else None, "band": cells[3], "dates": cells[5],
+                    "kind": cells[6], "status": cells[7], "updated": cells[8]})
+    return out
+
+
+def fetch_gmp():
+    r = requests.get(GMP_URL, headers=BROWSER, timeout=20)
+    r.raise_for_status()
+    return parse_gmp(r.text)
+
+
+def match_gmp(name, rows):
+    """GMP row for an NSE company name: same first words."""
+    k = name_key(name)
+    if not k:
+        return None
+    for r in rows:
+        rk = name_key(r["name"])
+        if rk and (rk == k or k.startswith(rk) or rk.startswith(k) or rk.split()[:2] == k.split()[:2]):
+            return r
+    return None
+
+
 def stats(rows, key):
     v = [r[key] for r in rows if r.get(key) is not None]
     if not v:
@@ -130,7 +184,7 @@ def verdict(ipo, hist, now):
     qib, total, retail = sub.get("qib"), sub.get("total"), sub.get("retail")
     same = [r for r in hist if band(r.get("qib")) == band(qib)] if qib is not None else []
     today = now.date()
-    final = today > last_day or (today == last_day and now.hour >= 16)
+    final = today > last_day or (today == last_day and now.time() >= FINAL_AT)
     ls, ys = stats(same, "list_gain"), stats(same, "yr_gain")
     if not final or (ls and ls["n"] < 10):           # partial numbers, or too few past IPOs to compare with
         ls = ys = None
@@ -148,14 +202,14 @@ def verdict(ipo, hist, now):
         why.append(f"After 1 year: up {ys['pos']:.0f}% of the time, median {ys['median']:+.0f}% ({ys['n']} IPOs)")
     if not final:
         top = stats([r for r in hist if (r.get("qib") or 0) >= 75], "list_gain")
-        why.append("Institutions (QIB) bid mostly on the last day: decide on the closing day after 3-4 PM")
+        why.append("Institutions (QIB) bid mostly on the last day: decide on the closing day after 3:30 PM")
         if top:
             why.append(f"What to look for: past IPOs with QIB over 75x listed up {top['pos']:.0f}% of the time "
                        f"(median {top['median']:+.0f}%); with QIB under 5x most listed flat or lower")
     if qib is None:
         v, cls = "No subscription data yet", "mu"
     elif not final:
-        v, cls = f"Wait: decide on the last day ({last_day:%d %b}) after 3-4 PM", "or"
+        v, cls = f"Wait: decide on the last day ({last_day:%d %b}) after 3:30 PM", "or"
     elif qib < 1 or (total or 0) < 1:
         v, cls = "Avoid: weak demand", "dn"
     elif ls and ls["pos"] >= 75 and qib >= 25 and (retail or 0) >= 2:
@@ -169,6 +223,13 @@ def verdict(ipo, hist, now):
         v, cls = "Avoid or apply small: demand only average", "or"
     if ipo["sme"] and cls == "up":
         v += " (SME: high risk)"
+    g = ipo.get("gmp")
+    if g and g.get("pct") is not None and final:       # unofficial: only warns when it disagrees with the official demand
+        if g["pct"] >= 20 and (qib or 0) < 5:
+            flags.append(f"GMP looks high ({g['pct']:+.0f}%) but institutions bid weakly (QIB {qib:.1f}x): "
+                         "a GMP like this often falls before listing")
+        elif g["pct"] <= 0 and cls == "up":
+            flags.append(f"Strong demand but GMP is {g['pct']:+.0f}%: grey market expects a weak listing, be careful")
     score = None if (qib is None or not final) else min(100, round((ls["pos"] if ls else 50) * 0.5 + min(qib, 100) * 0.3 + min(retail or 0, 50) * 0.4))
     return dict(ipo, verdict=v, cls=cls, why=why, flags=flags, score=score, final=final,
                 band=band(qib), list_stats=ls, yr_stats=ys)
@@ -180,7 +241,8 @@ class IPOStore:
     def __init__(self, data_dir, nse):
         self.nse, self.path = nse, os.path.join(data_dir, "ipo.json")
         self.lock, self.busy = threading.Lock(), False
-        self.state = {"hist": {}, "open": [], "open_at": None, "hist_at": None, "now_day": None}
+        self.state = {"hist": {}, "open": [], "open_at": None, "hist_at": None, "now_day": None, "gmp": [], "gmp_at": None,
+                      "gmp_error": None}
         try:
             with open(self.path, encoding="utf-8") as f:
                 self.state.update(json.load(f))
@@ -219,6 +281,18 @@ class IPOStore:
             self.state["open"], self.state["open_at"] = rows, time.strftime("%d %b %H:%M")
         self.save()
         return True
+
+    def refresh_gmp(self):
+        try:
+            rows = fetch_gmp()
+            if not rows:
+                raise ValueError("no GMP table found (the page may have changed)")
+            with self.lock:
+                self.state["gmp"], self.state["gmp_at"], self.state["gmp_error"] = rows, time.strftime("%d %b %H:%M"), None
+        except Exception as e:  # noqa
+            log.info("gmp: %s", e)
+            self.state["gmp_error"] = f"{type(e).__name__}: {str(e)[:80]}"
+        self.save()
 
     def refresh_hist(self, pause=0.4):
         """Add newly listed mainboard IPOs; update today's price of IPOs from the last 2 years once a day."""
@@ -273,16 +347,49 @@ class IPOStore:
         for x in self.state["open"]:
             x = dict(x, start=dt.date.fromisoformat(str(x["start"])) if x.get("start") else None,
                      end=dt.date.fromisoformat(str(x["end"])) if x.get("end") else today)
-            opn.append(verdict(x, hist, now))
+            g = match_gmp(x.get("name"), self.state.get("gmp") or [])
+            if g and g.get("gmp") is not None and x.get("price_hi"):
+                g = dict(g, est=x["price_hi"] + g["gmp"])          # expected listing price if the GMP holds
+            opn.append(verdict(dict(x, gmp=g), hist, now))
         opn.sort(key=lambda v: (v["sme"], -(v["score"] or 0)))
         recent = sorted(hist, key=lambda r: r["listed"], reverse=True)[:25]
         best_yr = sorted([r for r in hist if r.get("yr_gain") is not None], key=lambda r: -r["yr_gain"])[:10]
         return {"open": opn, "bands": band_table(hist), "recent": recent, "best_yr": best_yr, "n_hist": len(hist),
                 "all_list": stats(hist, "list_gain"), "all_yr": stats(hist, "yr_gain"),
-                "open_at": self.state["open_at"], "hist_at": self.state["hist_at"], "busy": self.busy, "note": NOTE}
+                "open_at": self.state["open_at"], "hist_at": self.state["hist_at"], "busy": self.busy, "note": NOTE,
+                "gmp_at": self.state.get("gmp_at"), "gmp_error": self.state.get("gmp_error"), "gmp_site": GMP_SITE}
 
-    def loop(self, now_fn):
-        last_open = last_hist = 0
+    def alerts(self, now):
+        """Telegram text for IPOs that just became good on both counts (each IPO once). Nothing else is ever sent."""
+        sent = self.state.setdefault("alerted", [])
+        out = []
+        for o in self.view(now)["open"]:
+            g = o.get("gmp") or {}
+            good = o["final"] and o["cls"] == "up" and (g.get("pct") if g.get("pct") is not None else -1e9) >= ALERT_GMP_PCT \
+                and (ALERT_SME or not o["sme"])
+            if not good or o["sym"] in sent or o["end"] < now.date():
+                continue
+            sent.append(o["sym"])
+            s = o["sub"]
+            lot = f"{o['lot']} shares, about ₹{o['lot'] * o['price_hi']:,.0f}" if o.get("lot") and o.get("price_hi") else "-"
+            lines = [f"🟢 <b>IPO worth applying: {html.escape(o['name'] or o['sym'])}</b> ({o['sym']})",
+                     o["verdict"],
+                     f"Price ₹{o['price_lo']:,.0f} - ₹{o['price_hi']:,.0f} · 1 lot {lot}",
+                     f"Subscribed: QIB {s.get('qib', 0):.1f}x · NII {s.get('nii', 0):.1f}x · "
+                     f"Retail {s.get('retail', 0):.1f}x · Total {s.get('total', 0):.1f}x",
+                     f"GMP (unofficial, {GMP_SITE}): ₹{g['gmp']:+,.0f} ({g['pct']:+.0f}%), "
+                     f"listing estimate ₹{g.get('est') or 0:,.0f}"]
+            lines += [f"• {html.escape(w)}" for w in o["why"]] + [f"⚠️ {html.escape(w)}" for w in o["flags"]]
+            if o["end"] == now.date():
+                lines.append("⏰ Last day today: apply before 5 PM (UPI mandate cut-off).")
+            lines.append("<i>Not advice. Read the RHP. Past IPOs do not promise the future.</i>")
+            out.append("\n".join(lines))
+        if out:
+            self.save()
+        return out
+
+    def loop(self, now_fn, send=None):
+        last_open = last_hist = last_gmp = 0
         while True:
             try:
                 n = now_fn()
@@ -290,6 +397,12 @@ class IPOStore:
                 if time.time() - last_open > (900 if market else 6 * 3600):
                     last_open = time.time()
                     self.refresh_open()
+                if time.time() - last_gmp > GMP_EVERY and dt.time(7, 0) <= n.time() <= dt.time(23, 0):
+                    last_gmp = time.time()
+                    self.refresh_gmp()
+                if send:
+                    for msg in self.alerts(n):
+                        send(msg)
                 if (not self.state["hist"] or self.state.get("now_day") != n.date().isoformat() and n.time() >= dt.time(17, 30)) \
                         and time.time() - last_hist > 3600:
                     last_hist = time.time()

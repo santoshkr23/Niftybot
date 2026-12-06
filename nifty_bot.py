@@ -52,7 +52,11 @@ CFG = {
     "POLL_SECONDS": float(E("POLL_SECONDS", "1")),
     "STATUS_MINUTES": float(E("STATUS_MINUTES", "3")),   # how often the status is checked
     # status message: "change" = only when side / state changes (at most every STATUS_GAP_MINUTES), "every", or "off"
-    "STATUS_MODE": E("STATUS_MODE", "change").strip().lower(),
+    # quiet Telegram (default): only BUY calls, exits of called trades, trendline breaks (a move is coming) and good IPOs.
+    # No status photos, news summaries, "stop moved" or "wait" messages. 0 = the old chatty behaviour
+    "TG_QUIET": E("TG_QUIET", "1") == "1",
+    # TG_QUIET=1 (default): Telegram only for buy calls, exits, trendline breaks and good-IPO alerts; it overrides the two below
+    "STATUS_MODE": "off" if E("TG_QUIET", "1") == "1" else E("STATUS_MODE", "change").strip().lower(),
     "STATUS_GAP_MINUTES": float(E("STATUS_GAP_MINUTES", "15")),
     "TG_REPEAT_MINUTES": float(E("TG_REPEAT_MINUTES", "120")),   # the exact same Telegram message is never sent twice in this time
     "TL_ALERT_GAP_MINUTES": float(E("TL_ALERT_GAP_MINUTES", "30")),   # trendline-broken alerts per symbol and line
@@ -108,7 +112,7 @@ CFG = {
     "SCAN_SYMBOLS": E("SCAN_SYMBOLS", "RELIANCE=RELIANCE.NS,HDFCBANK=HDFCBANK.NS,ICICIBANK=ICICIBANK.NS,"
                       "SBIN=SBIN.NS,INFY=INFY.NS,TCS=TCS.NS"),
     "SYMBOLS": [x.strip().upper() for x in E("SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX,CRUDEOIL,GOLD").split(",") if x.strip()],
-    "NEWS_MINUTES": float(E("NEWS_MINUTES", "30")),     # news + trend summary on Telegram (0 = off)
+    "NEWS_MINUTES": 0.0 if E("TG_QUIET", "1") == "1" else float(E("NEWS_MINUTES", "30")),  # news summary on Telegram (0 = off; /news any time)
     "TG_COMMANDS": E("TG_COMMANDS", "1") == "1",        # /nifty /crude /news ... in Telegram
     "STATUS_SYMBOLS": [x.strip().upper() for x in E("STATUS_SYMBOLS", "NIFTY").split(",") if x.strip()],
     # expiry-day momentum ("bumper") alert
@@ -1810,11 +1814,11 @@ class Bot:
 
         if self.trade and not sqoff:
             m = self.res_check(c, a)
-            if m:
+            if m and not (CFG["TG_QUIET"] and self.trade):   # quiet: only when the trade was closed, not "stop moved"
                 events.append(m)
         if self.trade and not sqoff:
             m = self.candle_trail(c, a)
-            if m:
+            if m and not CFG["TG_QUIET"]:
                 events.append(m)
         if CFG["DH_RULE"]:
             self.dh_arm(w, a)
@@ -1853,7 +1857,8 @@ class Bot:
                 if (c["t"].date(), side) in self.wait_sent:
                     break
                 self.wait_sent.add((c["t"].date(), side))
-                events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER "
+                if not CFG["TG_QUIET"]:
+                    events.append(f"⏳ <b>WAIT</b> - {self.name} BUY {side} candidate at {c['c']:,.2f} but DON'T ENTER "
                               f"BEFORE {self.sess['entry_from']:%H:%M}")
                 break
             if late or sqoff:
@@ -2414,6 +2419,8 @@ class Bot:
         if not msg:
             # after the stop check: within one candle the low may have come before the high
             msg = self.trail(tr, hi if tr["side"] == "CE" else lo)
+            if CFG["TG_QUIET"]:
+                msg = None                           # "stop moved": shown on the dashboard, not sent
         if msg and not self.demo:
             tg_text(msg)
 
@@ -2946,7 +2953,7 @@ class Strategy2(Bot):
         if self.trade and not self.demo and c["t"].time() >= self.sess["sqoff"]:
             self.out(self.close_trade(c["c"], "Square-off time", c["t"]), notify)
         if self.trade:
-            self.out(self.candle_trail(c, self.a), notify)
+            self.out(self.candle_trail(c, self.a), notify and not CFG["TG_QUIET"])
         bars = self.bars15()
         if len(bars) < 40 or (self.done15 and bars[-1]["t"] <= self.done15):
             return
@@ -3180,7 +3187,7 @@ class Manual(Strategy2):
         if self.trade and not self.demo and c["t"].time() >= self.sess["sqoff"]:
             self.out(self.close_trade(c["c"], "Square-off time", c["t"]), notify)
         if self.trade:
-            self.out(self.candle_trail(c, self.a), notify)
+            self.out(self.candle_trail(c, self.a), notify and not CFG["TG_QUIET"])
 
     def on_tick(self, lo, hi=None, t=None, op=None, live=True):
         self.tick_exits(lo, hi, t, op, live)
@@ -4360,7 +4367,7 @@ if __name__ == "__main__":
             threading.Thread(target=FUND.loop, args=(lambda: sorted(STOCKS.state["rows"]), now_ist), daemon=True).start()
         if CFG["IPO"]:
             IPOS = ipo.IPOStore(CFG["DATA_DIR"], NSE())
-            threading.Thread(target=IPOS.loop, args=(now_ist,), daemon=True).start()
+            threading.Thread(target=IPOS.loop, args=(now_ist, tg_text), daemon=True).start()
         if CFG["LIVE_BROKER"]:
             LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
             if LIVE.state["on"]:

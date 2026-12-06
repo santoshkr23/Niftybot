@@ -902,7 +902,8 @@ function renderIPO(){
   const d = ipData;
   if (!d) return;
   if (!d.on) { $('iinfo').textContent = 'Off (IPO=0 in nifty-bot.env).'; $('ires').innerHTML = ''; return; }
-  $('iinfo').textContent = `Open IPOs from NSE, updated ${d.open_at || '-'} (every 15 min in market hours) · history: ${d.n_hist} mainboard IPOs since 2019, updated ${d.hist_at || '-'}` + (d.busy ? ' · updating history now' : '');
+  $('iinfo').textContent = `Open IPOs from NSE, updated ${d.open_at || '-'} (every 15 min in market hours) · history: ${d.n_hist} mainboard IPOs since 2019, updated ${d.hist_at || '-'}` + (d.busy ? ' · updating history now' : '') +
+    ` · GMP (unofficial) from ${d.gmp_site}, checked ${d.gmp_at || '-'} (every 15 min)` + (d.gmp_error ? ` ⚠️ GMP not loading: ${d.gmp_error}` : '');
   const x2 = v => v == null ? '-' : f(v, v >= 10 ? 0 : 1) + 'x', m = v => v == null ? '-' : '₹' + f(v, 0);
   const S = s => s ? `${f(s.pos, 0)}% up · median ${pct(s.median)} (${s.n})` : '-';
   let h = '<p class="warn">' + esc(d.note) + '</p><h3>Open and upcoming IPOs</h3>';
@@ -912,6 +913,9 @@ function renderIPO(){
       `<div>${esc(o.sym)} · ${esc(o.start || '')} to ${esc(o.end || '')}${o.size_cr ? ' · size ₹' + f(o.size_cr, 0) + ' cr' : ''}${o.kind ? ' · ' + esc(o.kind) : ''}</div>` +
       `<div>Lot ${o.lot || '-'} shares${minInv ? ' · 1 lot about ' + m(minInv) : ''}</div>` +
       `<div>Subscribed: QIB <b>${x2(s.qib)}</b> · NII <b>${x2(s.nii)}</b> · Retail <b>${x2(s.retail)}</b> · Total <b>${x2(s.total)}</b>${o.final ? '' : ' <span class="or">(not final)</span>'}</div>` +
+      (o.gmp ? `<div>GMP <span class="tag">unofficial · ${esc(d.gmp_site)}</span> <b class="${pc(o.gmp.gmp)}">${o.gmp.gmp == null ? 'no quote' : (o.gmp.gmp >= 0 ? '+' : '-') + '₹' + f(Math.abs(o.gmp.gmp), 0)}</b>` +
+        `${o.gmp.pct == null ? '' : ` (${pct(o.gmp.pct, 1)})`}${o.gmp.est ? ` · listing estimate ${m(o.gmp.est)}` : ''} <span class="mu">updated ${esc(o.gmp.updated || '')}</span></div>`
+        : `<div class="mu">GMP: not listed on ${esc(d.gmp_site)}</div>`) +
       `<div style="margin-top:4px"><b class="vd ${o.cls}">${esc(o.verdict)}</b>${o.score == null ? '' : ' · score ' + o.score + '/100'}</div>` +
       '<ul>' + o.why.concat(o.flags.map(x => '⚠️ ' + x)).map(x => `<li>${esc(x)}</li>`).join('') + '</ul>' +
       (o.rhp ? `<div><a href="${esc(o.rhp)}" target="_blank" rel="noopener" style="color:#82b1ff">Red herring prospectus (RHP)</a></div>` : '') + '</div>';

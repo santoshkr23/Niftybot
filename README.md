@@ -114,6 +114,9 @@ and status and news updates continue. **▶ Start calls** (or `/resume`) starts 
 It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use `/pause` and `/resume`.
 
 ## Telegram
+- **Quiet mode (`TG_QUIET=1`, default):** Telegram gets only buy calls, exits (SL / target / close), trendline breaks,
+  the expiry-day momentum alert and the good-IPO alert. No status updates, no news summary, no "stop moved" or "wait" messages
+  (the stop still moves; the dashboard shows it). `TG_QUIET=0` brings the old updates back (then `STATUS_MODE` and `NEWS_MINUTES` apply).
 - BUY CE / BUY PE / EXIT / WAIT (before 10 AM) / trendline broken — each with a chart picture
 - **Only new messages:** the exact same message is never sent twice within `TG_REPEAT_MINUTES` (120). The status goes out
   only when the state is new: each state at most once a day (`STATUS_MODE=change`, at most every 15 min, never when closed);
@@ -187,6 +190,10 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - Verdict, worked out with fixed rules (no AI): before the last day it says "wait" (institutions bid on the last day); after that it compares the IPO with past IPOs in the same QIB band.
   From 2019-2026: QIB over 75x listed up 96% of the time (median +35%); QIB 1-5x listed up only 40% (median -3%).
 - Flags: SME IPO, offer for sale only, very large issue. Ideas to research, not advice.
+- **GMP** (grey market premium, unofficial) from ipowatch.in, checked every 15 minutes (07:00-23:00). Shown on each open IPO with
+  the listing estimate (upper price + GMP). Not part of the verdict; a warning shows when GMP and QIB demand disagree.
+- **Telegram alert:** one message per IPO, only when it is good on both counts: verdict "Apply" after 3:30 PM on the last day and
+  GMP at least `IPO_ALERT_GMP_PCT` (15%) of the price. SME IPOs are skipped unless `IPO_ALERT_SME=1`. Nothing else about IPOs is sent.
 
 ## Long-term stock screener (`STOCK_SCAN=1`)
 Checks finished **daily** candles for every NIFTY 200 stock, the NIFTY India Defence index and `DEFENCE_EXTRA`. The two index lists

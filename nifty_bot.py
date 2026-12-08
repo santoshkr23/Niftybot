@@ -68,6 +68,7 @@ CFG = {
     "TL_LEN": 8,             # swing strength for trendlines
     "TL_BUF_ATR": 0.25,
     "RETEST_BARS": 20,
+    "S1_RETEST": E("S1_RETEST", "0") == "1",   # Strategy 1 "Retest" trigger (level broken, then retested)
     # enter on the trendline break itself (no retest needed)
     "TL_BREAK_ENTRY": E("TL_BREAK_ENTRY", "1") == "1",
     "TL_BREAK_BARS": 2,      # the break candle or up to N candles after it
@@ -143,7 +144,7 @@ CFG = {
     # symbols Strategy 2 skips (60-day test: crude lost about Rs 40,000 on Strategy 2)
     "S2_SKIP": {x.strip().upper() for x in E("S2_SKIP", "CRUDEOIL,GOLD").split(",") if x.strip()},
     # Strategy 1 leaves these alone (MCX has its own Strategy 3)
-    "S1_SKIP": {x.strip().upper() for x in E("S1_SKIP", "CRUDEOIL,GOLD").split(",") if x.strip()},
+    "S1_SKIP": {x.strip().upper() for x in E("S1_SKIP", "CRUDEOIL,GOLD,FINNIFTY").split(",") if x.strip()},
     # Strategy 3 (paper only): MCX range break. Range S3_FROM-S3_TO, entry on the first cross until S3_LAST.
     "STRATEGY3": E("STRATEGY3", "1") == "1",
     "S3_SYMBOLS": {x.strip().upper() for x in E("S3_SYMBOLS", "CRUDEOIL,GOLD").split(",") if x.strip()},
@@ -157,9 +158,16 @@ CFG = {
     "S2_MAX_IV": float(E("S2_MAX_IV", "30")),                # ATM option IV above this = skip (where NSE gives it)
     "S2_MAX_SPREAD_PCT": float(E("S2_MAX_SPREAD_PCT", "2")),  # bid-ask spread above this % of the price = skip
     "MAX_LOSSES_DAY": 2,                                     # per symbol
+    # Strategy 1 waits for a pause after its signal: a small-body candle (doji) that holds the move, then enters when
+    # a later candle closes past that candle's high (CE) / low (PE). A close back past the signal candle = fake, cancelled.
+    "S1_PAUSE": E("S1_PAUSE", "1") == "1",
+    "S1_PAUSE_BODY": float(E("S1_PAUSE_BODY", "0.3")),       # pause candle body <= this x its range
+    "S1_PAUSE_WAIT": int(E("S1_PAUSE_WAIT", "3")),           # candles to wait for the pause (3 = 15 min)
+    "S1_PAUSE_GO": int(E("S1_PAUSE_GO", "2")),               # candles after the pause for the move (2 = 10 min)
+    "S1_PAUSE_SL": E("S1_PAUSE_SL", "pause").strip().lower(),  # pause = stop past the pause candle; signal = keep the signal's stop
     # all symbols together: no new trade today after this many losing trades or this much lost (0 = off)
-    "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "3")),
-    "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "5000")),
+    "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "10")),
+    "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "15000")),
     # day target: once today's closed result (all symbols) reaches this, no new trades today - keep the profit. 0 = off
     "DAY_TARGET_RS": float(E("DAY_TARGET_RS", "5000")),
     # after the daily stop / day target: setups still go to Telegram as info (no trade, no paper). 0 = silent
@@ -194,7 +202,7 @@ CFG = {
     "BOX_SKIP": {x.strip().upper() for x in E("BOX_SKIP", "CRUDEOIL").split(",") if x.strip()},             # re-entry after a booked level breaks: % of LOTS (min 1 lot)
     # day-high / day-low fake-out re-entry (Strategy 1): a candle pokes above the day high and closes back below;
     # BUY CE in a following candle when price gets back above VWAP and EMA 9/21 (or breaks the day high again)
-    "DH_RULE": E("DH_RULE", "1") == "1",
+    "DH_RULE": E("DH_RULE", "0") == "1",      # off: lost Rs 78k in the 100-day test (Jul-Dec 2026)
     "DH_BARS": int(E("DH_BARS", "1")),                      # candles after the first break in which the entry may come
     "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = breaking candle low)
     "DH_MACD": E("DH_MACD", "1") == "1",                    # CE needs the 15-min MACD above its signal (PE: below)
@@ -880,7 +888,7 @@ def analyze(cs, pcr=None, inst=None):
                 return f" ({nm} {lv:,.0f})"
         return f" ({lv:,.0f})"
 
-    if retest_ce:
+    if retest_ce and CFG["S1_RETEST"]:
         why_ce, lvl_ce = "Retest" + lvname(brk_up[0]), brk_up[0]
     elif sup_ce:
         why_ce, lvl_ce = "Support bounce" + lvname(sup1), sup1
@@ -892,7 +900,7 @@ def analyze(cs, pcr=None, inst=None):
         why_ce, lvl_ce = "VWAP bounce", vw[i]
     else:
         why_ce, lvl_ce = None, None
-    if retest_pe:
+    if retest_pe and CFG["S1_RETEST"]:
         why_pe, lvl_pe = "Retest" + lvname(brk_dn[0]), brk_dn[0]
     elif res_pe:
         why_pe, lvl_pe = "Resistance rejection" + lvname(res1), res1
@@ -1764,6 +1772,7 @@ class Bot:
         self.png = None
         self.last_status = 0
         self.status_sig, self.status_sent = None, 0    # last status sent, so the same one never repeats
+        self.pend = None                                # Strategy 1 signal waiting for its pause candle
         self.wait_sent, self.tl_sent = set(), {}       # "don't enter before 10:00" once a day; trendline alerts spaced out
         self.dh = []                                   # first day-high / day-low breaks waiting for the next candle
         self.booked = None                             # profit booked at a level today: no trade that side until it breaks
@@ -1843,6 +1852,7 @@ class Bot:
         # entries (none while paused)
         day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
+        self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused() and strat_on(1))
         for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
             setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
@@ -1864,17 +1874,13 @@ class Bot:
             if late or sqoff:
                 break
             lo = side.lower()
-            self.trade = {"side": side, "t": c["t"], "entry": c["c"], "open": True, "sl": a["sl_" + lo],
-                          "tgt": a["tgt_" + lo], "why": a["why_" + lo], "rs": a["rs_" + lo], "r0": abs(c["c"] - a["sl_" + lo])}
-            self.set_res(self.trade)
-            self.trades.append(self.trade)
-            self.status = f"{side} running ({a['why_' + lo]})"
-            self.signal_now = side
-            if LIVE and notify and not self.demo:
-                LIVE.on_signal(self, self.trade)
-            note = self.paper.open(self, self.trade) if self.paper and paper_auto() else \
-                ("📝 Paper: not taken, auto paper trading is off" if self.paper else "")
-            events.append(self.entry_msg(a) + ("\n" + note if note else ""))
+            if CFG["S1_PAUSE"] and not self.demo:
+                if self.pend is None:
+                    self.pend = {"side": side, "t": c["t"], "fail": c["l"] if side == "CE" else c["h"], "sl": a["sl_" + lo],
+                                 "why": a["why_" + lo], "n": 0, "pause": None, "pn": 0}
+                    self.status = f"{side} signal - waiting for a pause candle"
+                break
+            self.open_s1(side, c, a["sl_" + lo], a["tgt_" + lo], a["why_" + lo], a["rs_" + lo], a, events, notify)
             break
 
         if self.paper:
@@ -1902,6 +1908,53 @@ class Bot:
         for e in events:
             if notify:
                 tg_photo(self.png, e)
+
+    def open_s1(self, side, c, sl, tgt, why, rs, a, events, notify):
+        self.trade = {"side": side, "t": c["t"], "entry": c["c"], "open": True, "sl": sl,
+                      "tgt": tgt, "why": why, "rs": rs, "r0": abs(c["c"] - sl)}
+        self.set_res(self.trade)
+        self.trades.append(self.trade)
+        self.status = f"{side} running ({why})"
+        self.signal_now = side
+        if LIVE and notify and not self.demo:
+            LIVE.on_signal(self, self.trade)
+        note = self.paper.open(self, self.trade) if self.paper and paper_auto() else \
+            ("📝 Paper: not taken, auto paper trading is off" if self.paper else "")
+        events.append(self.entry_msg(a) + ("\n" + note if note else ""))
+
+    def pause_step(self, c, a, events, notify, can):
+        """Strategy 1 signal waiting for a pause: a small candle that holds, then a close past it = enter."""
+        pd = self.pend
+        if pd is None or c["t"] <= pd["t"]:
+            return
+        s = 1 if pd["side"] == "CE" else -1
+        if not can or self.trade is not None or c["t"].date() != pd["t"].date() or (c["c"] - pd["fail"]) * s < 0:
+            self.pend = None                               # fake breakout / day over / stopped: no trade
+            return
+        r = c["h"] - c["l"]
+        small = r > 0 and abs(c["c"] - c["o"]) <= CFG["S1_PAUSE_BODY"] * r
+        pz = pd["pause"]
+        if pz is not None and (c["c"] - (pz["h"] if s == 1 else pz["l"])) * s > 0:
+            A = a["atr"] or r or 1
+            sl = (pz["l"] - 0.1 * A if s == 1 else pz["h"] + 0.1 * A) if CFG["S1_PAUSE_SL"] == "pause" else pd["sl"]
+            if (c["c"] - sl) * s <= 0.3 * A:
+                sl = c["c"] - s * 0.3 * A                  # never a stop inside the noise
+            risk = abs(c["c"] - sl)
+            self.pend = None
+            self.open_s1(pd["side"], c, sl, c["c"] + s * CFG["RR"] * risk, pd["why"] + " + pause confirmed",
+                         risk * CFG["DELTA"] * self.inst["lot"] * self.inst.get("lots", CFG["LOTS"]), a, events, notify)
+            return
+        if small:
+            pd["pause"], pd["pn"] = {"h": c["h"], "l": c["l"]}, 0
+            return
+        if pz is None:
+            pd["n"] += 1
+            if pd["n"] >= CFG["S1_PAUSE_WAIT"]:
+                self.pend = None                           # it never paused: don't chase
+        else:
+            pd["pn"] += 1
+            if pd["pn"] >= CFG["S1_PAUSE_GO"]:
+                self.pend = None                           # paused but did not move on
 
     def entry_msg(self, a):
         tr = self.trade
@@ -2083,6 +2136,12 @@ class Bot:
             log.info("%s S1 box %s skipped: %s", self.name, side, skip)
             return
         lvl = x["hi"] if d == 1 else x["lo"]
+        if CFG["S1_PAUSE"] and not self.demo:              # wait for a pause candle; a close back inside the box = fake
+            if self.pend is None:
+                self.pend = {"side": side, "t": t, "fail": lvl, "sl": sl, "n": 0, "pause": None, "pn": 0,
+                             "why": f"Box break {x['lo']:,.0f} - {x['hi']:,.0f}"}
+                self.status = f"{side} box break - waiting for a pause candle"
+            return
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG["BOX_RR"] * risk,
                       "why": f"Box break: crossed the {CFG['BOX_BARS']}-candle box {'high' if d == 1 else 'low'} {lvl:,.0f} "
                              f"(box {x['lo']:,.0f} - {x['hi']:,.0f})", "rs": risk * per_pt, "r0": risk,

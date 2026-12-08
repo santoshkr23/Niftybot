@@ -93,10 +93,19 @@ and is skipped in a choppy market. ADX and the sideways filter are slow to react
 For room to target it checks only the previous-day high/low and major psychological levels. It won't enter more than
 1.5 ATR from the line. The 2-losses-a-day limit still applies.
 
+**Wait for a pause (`S1_PAUSE=1`, default):** a Strategy 1 signal is not bought at once. The bot waits up to 3 candles (15 min)
+for a small-body candle (doji, body at most 30% of its range) that holds the move, then buys when a later candle closes above
+that candle's high (CE; below its low for PE) within 2 candles (10 min). Stop-loss just past the pause candle (at least 0.3 ATR),
+target 2R. A close back past the signal candle = fake breakout, no trade; no pause, or no move after it = no trade.
+**Off by default since 8 Dec 2026** (they lost in the 100-day replay, Jul-Dec): the day-high / booked-level rule
+(`DH_RULE=0`), the Retest trigger (`S1_RETEST=0`) and Strategy 1 on FINNIFTY (`S1_SKIP=CRUDEOIL,GOLD,FINNIFTY`).
+Strategy 1 replay, 4 indices, 3 lots: old rules −₹3.03 lakh; pause rule −₹1.33 lakh; pause + these off −₹49.9k (FINNIFTY alone −₹43k).
+Box breaks wait the same way (a close back inside the box = fake). `S1_PAUSE=0` buys on the signal candle as before.
+
 Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades a day per symbol; no same-side trade for
 10 candles after a loss.
 
-**Daily stop (all symbols together):** no new trade for the rest of the day after 3 losing trades or ₹5,000 lost
+**Daily stop (all symbols together):** no new trade for the rest of the day after 10 losing trades or ₹15,000 lost
 (`MAX_LOSSES_ALL`, `MAX_LOSS_RS_DAY`; paper results when paper trading is on). Telegram says so once. Open trades still exit normally.
 
 **Trailing stop-loss** (`TRAIL=1`): when a trade's best profit reaches ₹2,000 the stop-loss moves to lock ₹500, ₹2,500 locks ₹750,
@@ -281,3 +290,11 @@ Test with fake data: `venv/bin/python nifty_bot.py --test` (Telegram) or `DASH_P
 - Lot sizes in `INSTRUMENTS` (NIFTY 65, BANKNIFTY 30, FINNIFTY 60, SENSEX 20) change from time to time. Verify them.
 - The dashboard uses plain http. Put it behind https if you use a domain.
 - These are mechanical signals on the underlying index. They are not financial advice. Paper-trade first.
+
+## Auto update from GitHub (every 30 min)
+`autopull.sh` pulls `main` and restarts the bot only when there is new code. Install once on the VPS:
+```
+chmod +x /root/nifty-bot/autopull.sh
+(crontab -l 2>/dev/null; echo "*/30 * * * * /root/nifty-bot/autopull.sh") | crontab -
+```
+Log: `/root/nifty-bot-autopull.log`.

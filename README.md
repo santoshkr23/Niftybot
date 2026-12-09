@@ -102,6 +102,20 @@ target 2R. A close back past the signal candle = fake breakout, no trade; no pau
 Strategy 1 replay, 4 indices, 3 lots: old rules −₹3.03 lakh; pause rule −₹1.33 lakh; pause + these off −₹49.9k (FINNIFTY alone −₹43k).
 Box breaks wait the same way (a close back inside the box = fake). `S1_PAUSE=0` buys on the signal candle as before.
 
+**News decides the side (`S1_NEWS=1`, default, from 9 Dec 2026):** every 10 minutes the bot reads the market headlines
+(the same feed and keywords as `/news`) and scores the mood.
+- News bullish (mood +2 or more): every CE trigger is allowed, no PE.
+- News bearish (mood −2 or less): every PE trigger is allowed, no CE.
+- No clear news: only trendline triggers (bounce, break-retest, breakout), the Fibonacci pullback and box breaks.
+  Support bounce, Resistance rejection and VWAP bounce are skipped (they lost −₹42k in the replay).
+- Box breaks are skipped when the news is against them. A news feed that can't be read counts as "no clear news".
+
+**Fibonacci (`S1_FIB=1`):** after today's swing (at least `FIB_MIN_ATR`=3 ATR) price pulls back into the 50-61.8% zone and
+a candle closes back past 50% in the trend's colour. Stop goes past 61.8%. It still needs the other checks, so it is rare.
+
+100-day replay (NIFTY, BANKNIFTY, SENSEX, 3 lots), "no clear news" rules on every day (old headlines can't be replayed):
++₹34,540, 99 trades, 54% wins (NIFTY +4.8k, BANKNIFTY +15.6k, SENSEX +14.1k), against −₹6,607 with every trigger.
+
 Exits: stop-loss, target (2R), bias flip, 15:15 square-off. Max 2 losing trades a day per symbol; no same-side trade for
 10 candles after a loss.
 

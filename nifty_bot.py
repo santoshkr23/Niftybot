@@ -165,6 +165,15 @@ CFG = {
     "S1_PAUSE_WAIT": int(E("S1_PAUSE_WAIT", "3")),           # candles to wait for the pause (3 = 15 min)
     "S1_PAUSE_GO": int(E("S1_PAUSE_GO", "2")),               # candles after the pause for the move (2 = 10 min)
     "S1_PAUSE_SL": E("S1_PAUSE_SL", "pause").strip().lower(),  # pause = stop past the pause candle; signal = keep the signal's stop
+    # Strategy 1 news gate: headline mood (same words as /news) decides what Strategy 1 may take.
+    #   news bullish (mood >= S1_NEWS_MIN)  -> every CE trigger allowed, PE off
+    #   news bearish (mood <= -S1_NEWS_MIN) -> every PE trigger allowed, CE off
+    #   no clear news                       -> only trendline and Fibonacci triggers, both sides
+    "S1_NEWS": E("S1_NEWS", "1") == "1",
+    "S1_NEWS_MIN": int(E("S1_NEWS_MIN", "2")),
+    "S1_NEWS_MINUTES": float(E("S1_NEWS_MINUTES", "10")),      # how often the mood is re-read
+    "S1_FIB": E("S1_FIB", "1") == "1",                          # Fibonacci 50-61.8% pullback trigger
+    "FIB_MIN_ATR": float(E("FIB_MIN_ATR", "3")),                # today's swing must be at least this many ATR
     # all symbols together: no new trade today after this many losing trades or this much lost (0 = off)
     "MAX_LOSSES_ALL": int(E("MAX_LOSSES_ALL", "10")),
     "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "15000")),
@@ -878,6 +887,29 @@ def analyze(cs, pcr=None, inst=None):
     tl_pe2 = (sv is not None and stl["broken"] and i > stl["brk"] and i - stl["brk"] <= CFG["RETEST_BARS"]
               and c["h"] >= sv - tlbuf and c["c"] < sv and red)
 
+    # Fibonacci: today's swing (low -> high for CE, high -> low for PE); a pullback into the 50-61.8% zone
+    # that closes back past 50% with a candle in the trend's colour is the trigger. Level = 61.8% (stop goes below it).
+    fib_ce = fib_pe = None
+    if CFG["S1_FIB"]:
+        j0 = i
+        while j0 > 0 and cs[j0 - 1]["t"].date() == c["t"].date():
+            j0 -= 1
+        day = range(j0, i)                                   # today's candles before this one
+        if len(day) >= 6:
+            lo_j = min(day, key=lambda k: cs[k]["l"])
+            hi_j = max(day, key=lambda k: cs[k]["h"])
+            L_, H_ = cs[lo_j]["l"], cs[hi_j]["h"]
+            sw = H_ - L_
+            if sw >= A * CFG["FIB_MIN_ATR"]:
+                if lo_j < hi_j < i:                          # up-swing done, now pulling back
+                    f50, f618 = H_ - 0.5 * sw, H_ - 0.618 * sw
+                    if f618 - A * 0.25 <= c["l"] <= f50 + tlbuf and c["c"] > f50 and green and c["l"] > H_ - 0.786 * sw:
+                        fib_ce = f618
+                if hi_j < lo_j < i:                          # down-swing done, now bouncing
+                    f50, f618 = L_ + 0.5 * sw, L_ + 0.618 * sw
+                    if f50 - tlbuf <= c["h"] <= f618 + A * 0.25 and c["c"] < f50 and red and c["h"] < L_ + 0.786 * sw:
+                        fib_pe = f618
+
     def lvname(lv):
         if lv is None:
             return ""
@@ -896,6 +928,8 @@ def analyze(cs, pcr=None, inst=None):
         why_ce, lvl_ce = "Trendline bounce", sv
     elif tl_ce2:
         why_ce, lvl_ce = "Trendline break-retest", rv
+    elif fib_ce is not None:
+        why_ce, lvl_ce = f"Fib 50-61.8% bounce ({fib_ce:,.0f})", fib_ce
     elif vwap_ce:
         why_ce, lvl_ce = "VWAP bounce", vw[i]
     else:
@@ -908,10 +942,17 @@ def analyze(cs, pcr=None, inst=None):
         why_pe, lvl_pe = "Trendline rejection", rv
     elif tl_pe2:
         why_pe, lvl_pe = "Trendline break-retest", sv
+    elif fib_pe is not None:
+        why_pe, lvl_pe = f"Fib 50-61.8% rejection ({fib_pe:,.0f})", fib_pe
     elif vwap_pe:
         why_pe, lvl_pe = "VWAP rejection", vw[i]
     else:
         why_pe, lvl_pe = None, None
+    # trendline / Fibonacci trigger on this candle (used when the news has no clear side)
+    tf_ce = ("Trendline bounce" if tl_ce else "Trendline break-retest" if tl_ce2 else
+             f"Fib 50-61.8% bounce ({fib_ce:,.0f})" if fib_ce is not None else None)
+    tf_pe = ("Trendline rejection" if tl_pe else "Trendline break-retest" if tl_pe2 else
+             f"Fib 50-61.8% rejection ({fib_pe:,.0f})" if fib_pe is not None else None)
 
     low3, high3 = min(x["l"] for x in cs[-3:]), max(x["h"] for x in cs[-3:])
     sl_ce = min(min(low3, lvl_ce if lvl_ce is not None else c["l"]) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
@@ -957,6 +998,10 @@ def analyze(cs, pcr=None, inst=None):
                       risk=rs1(risk) <= CFG["MAX_RISK"], four=trend4 <= -3)
             if all(ok.values()):
                 ok_pe, why_pe, sl_pe, risk_pe = ok, "Trendline breakout", sl, risk
+    if why_ce == "Trendline breakout":
+        tf_ce = why_ce
+    if why_pe == "Trendline breakout":
+        tf_pe = why_pe
 
     # zones (boxes on the chart)
     zones = []
@@ -982,7 +1027,7 @@ def analyze(cs, pcr=None, inst=None):
         "reg_why": reg_why, "reg_det": reg_det, "reg_det_plain": reg_det_plain, "sup": sup, "res": res, "psy": psy, "psy_major": psy_major,
         "psy_below": psy_below, "psy_above": psy_above, "near_psy": min(psy, key=lambda x: abs(x - price)),
         "stl": stl, "rtl": rtl, "tl_events": tl_ev, "sv": sv, "rv": rv, "zones": zones,
-        "pattern": candle_pattern(cs), "ok_ce": ok_ce, "ok_pe": ok_pe, "why_ce": why_ce, "why_pe": why_pe,
+        "pattern": candle_pattern(cs), "ok_ce": ok_ce, "ok_pe": ok_pe, "why_ce": why_ce, "why_pe": why_pe, "tf_ce": tf_ce, "tf_pe": tf_pe,
         "sl_ce": sl_ce, "sl_pe": sl_pe, "risk_ce": risk_ce, "risk_pe": risk_pe,
         "tgt_ce": price + risk_ce * CFG["RR"], "tgt_pe": price - risk_pe * CFG["RR"],
         "rs_ce": rs(risk_ce), "rs_pe": rs(risk_pe), "room_ce": room_ce, "room_pe": room_pe,
@@ -1855,12 +1900,13 @@ class Bot:
         self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused() and strat_on(1))
         for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] else ("CE", "PE"):
             ok = a["ok_" + side.lower()]
-            setup = all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
+            why = s1_news_gate(self, side, a)
+            setup = why is not None and all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
                 and not self.res_blocked(side, c["t"].date())
-            if not setup and not day_ok and enter and notify and all(ok.values()) and self.trade is None and \
+            if not setup and why is not None and not day_ok and enter and notify and all(ok.values()) and self.trade is None and \
                     self.cool(side) and not in_or and not (early or late or sqoff):
                 lo_ = side.lower()
-                self.setup_alert(side, c["c"], a["sl_" + lo_], a["tgt_" + lo_], a["why_" + lo_], c["t"])
+                self.setup_alert(side, c["c"], a["sl_" + lo_], a["tgt_" + lo_], why, c["t"])
             if not setup or not enter:
                 continue
             if early:
@@ -1877,10 +1923,10 @@ class Bot:
             if CFG["S1_PAUSE"] and not self.demo:
                 if self.pend is None:
                     self.pend = {"side": side, "t": c["t"], "fail": c["l"] if side == "CE" else c["h"], "sl": a["sl_" + lo],
-                                 "why": a["why_" + lo], "n": 0, "pause": None, "pn": 0}
+                                 "why": why, "n": 0, "pause": None, "pn": 0}
                     self.status = f"{side} signal - waiting for a pause candle"
                 break
-            self.open_s1(side, c, a["sl_" + lo], a["tgt_" + lo], a["why_" + lo], a["rs_" + lo], a, events, notify)
+            self.open_s1(side, c, a["sl_" + lo], a["tgt_" + lo], why, a["rs_" + lo], a, events, notify)
             break
 
         if self.paper:
@@ -2128,6 +2174,8 @@ class Bot:
             skip = "profit already booked on this side today"
         elif risk <= 0:
             skip = "no room"
+        elif CFG["S1_NEWS"] and not self.demo and s1_news_side(self.inst["news"]) == -d:
+            skip = "news is " + ("bearish" if d == 1 else "bullish") + " - against this box break"
         elif CFG["BOX_MAX_RISK"] and risk * CFG["DELTA"] * self.inst["lot"] > CFG["BOX_MAX_RISK"]:
             skip = f"risk ₹{risk * per_pt:,.0f} above BOX_MAX_RISK"
         if skip:
@@ -3503,6 +3551,46 @@ def news_mood(items, kind=None, words=None):
         score += it["mood"]
     label = "🟢 positive" if score >= 2 else "🔴 negative" if score <= -2 else "⚪ mixed"
     return score, label
+
+
+S1_MOOD = {}         # news kind -> (time read, mood score) for the Strategy 1 news gate
+NEWS_FIXED = None    # tests / backtests: force the news side (1, -1 or 0)
+
+
+def _s1_mood_refresh(kind):
+    try:
+        S1_MOOD[kind] = (time.time(), news_mood(fetch_news(kind), kind)[0])
+    except Exception as e:                                  # no news = no clear side
+        log.warning("S1 news mood %s: %s", kind, e)
+
+
+def s1_news_side(kind):
+    """+1 bullish news, -1 bearish, 0 no clear side. Read in the background so a slow feed never holds a candle."""
+    if NEWS_FIXED is not None:
+        return NEWS_FIXED
+    hit = S1_MOOD.get(kind)
+    if hit is None or time.time() - hit[0] >= CFG["S1_NEWS_MINUTES"] * 60:
+        S1_MOOD[kind] = (time.time(), hit[1] if hit else 0)
+        if hit is None:
+            _s1_mood_refresh(kind)                          # first read: wait for it once
+        else:
+            threading.Thread(target=_s1_mood_refresh, args=(kind,), daemon=True).start()
+    sc, m = S1_MOOD[kind][1], CFG["S1_NEWS_MIN"]
+    return 1 if sc >= m else -1 if sc <= -m else 0
+
+
+def s1_news_gate(bot, side, a):
+    """The Strategy 1 trigger allowed for this side now, or None.
+    News on this side: any trigger. News against it: none. No clear news: trendline / Fibonacci only."""
+    lo = side.lower()
+    if not CFG["S1_NEWS"] or bot.demo:
+        return a["why_" + lo]
+    s, n = (1 if side == "CE" else -1), s1_news_side(bot.inst["news"])
+    if n == s:
+        return a["why_" + lo] and a["why_" + lo] + (" + news bullish" if s == 1 else " + news bearish")
+    if n == -s:
+        return None
+    return a["tf_" + lo]
 
 
 def side_hint(bot, mood):

@@ -312,3 +312,31 @@ chmod +x /root/nifty-bot/autopull.sh
 (crontab -l 2>/dev/null; echo "*/30 * * * * /root/nifty-bot/autopull.sh") | crontab -
 ```
 Log: `/root/nifty-bot-autopull.log`.
+
+## Paper-only strategies 5-8 and the profit cap (9 Dec 2026)
+
+None of these ever send a real order. Each has its own row in the Paper panel, so you can compare them.
+
+| # | Rule | 100-day replay (NIFTY, BANKNIFTY, SENSEX, 3 lots) |
+|---|---|---|
+| 5 | RSI support: 15-min RSI ≤ 35 at support + green candle back above it (mirror for PE). The GOLDM method from your chart | −₹1.08 lakh (gold: −₹43k in 10 weeks) |
+| 6 | Opening-range breakout (day-trader-skill repo): first 15 min; 5-min close above the high = CE, below the low = PE; stop at the middle, 2R | −₹2.81 lakh |
+| 7 | 20-day level breakout (same repo): 5-min close above the 20-day closing high = CE, below the low = PE; 1.5 ATR stop, 2R | +₹3.9k |
+| 8 | Option SELLING: every Strategy 1 trade copied as a sale of the opposite ATM option (BUY CE → SELL PE), same entry and exit | see below |
+
+The repo only buys (long stocks). It has no option-selling rules; CE/PE is our translation.
+
+**Profit cap `TP_RS_LOT=2500`:** every strategy closes a trade once it is up about ₹2,500 a lot (spot points × DELTA × lot).
+Strategy 1 replay: +₹34,540 without the cap, +₹30,958 with it. `TP_RS_LOT=0` turns it off.
+
+**Buying vs selling on the same signals** (option prices from Black-Scholes on the spot candles, no IV history, so treat as rough):
+
+| | IV 12-14% (usual for these indices) | IV = what the market really moved (9-11%) |
+|---|---|---|
+| Strategy 1 | buy +₹25k, **sell +₹82k** | buy +₹47k, **sell +₹60k** |
+| 9:20 short straddle, stop +25% | +₹6.2 lakh | −₹2.3 lakh |
+
+Selling Strategy 1's signals beat buying in both cases. The straddle's result depends entirely on the IV assumption, so it
+was not added. Selling needs margin: about ₹2 lakh a lot for NIFTY (`SELL_MARGIN_PCT=12`), far more than a buyer's premium,
+and a sold option's loss has no cap.
+

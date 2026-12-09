@@ -147,6 +147,23 @@ CFG = {
     "S1_SKIP": {x.strip().upper() for x in E("S1_SKIP", "CRUDEOIL,GOLD,FINNIFTY").split(",") if x.strip()},
     # Strategy 3 (paper only): MCX range break. Range S3_FROM-S3_TO, entry on the first cross until S3_LAST.
     "STRATEGY3": E("STRATEGY3", "1") == "1",
+    # Strategy 5: RSI low at support / high at resistance on 15-min candles (paper only)
+    "STRATEGY5": E("STRATEGY5", "1") == "1",
+    "S5_SYMBOLS": {x.strip().upper() for x in E("S5_SYMBOLS", "GOLD,CRUDEOIL,NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
+    "S5_RSI_LO": float(E("S5_RSI_LO", "35")),
+    "S5_RSI_HI": float(E("S5_RSI_HI", "65")),
+    "S5_NEAR": float(E("S5_NEAR", "0.3")),      # how close (ATR) the low must come to support
+    "S5_LOOK": int(E("S5_LOOK", "40")),         # support / resistance from this many 15-min candles
+    "S5_RR": float(E("S5_RR", "2")),
+    # Strategy 6: opening-range breakout and Strategy 7: 20-day level breakout (day-trader-skill repo), paper only
+    "STRATEGY6": E("STRATEGY6", "1") == "1",
+    "S6_SYMBOLS": {x.strip().upper() for x in E("S6_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
+    "ORB_MIN": int(E("ORB_MIN", "15")),
+    "S6_RR": float(E("S6_RR", "2")),
+    "STRATEGY7": E("STRATEGY7", "1") == "1",
+    "S7_SYMBOLS": {x.strip().upper() for x in E("S7_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
+    "S7_ATR": float(E("S7_ATR", "1.5")),
+    "S7_RR": float(E("S7_RR", "2")),
     "S3_SYMBOLS": {x.strip().upper() for x in E("S3_SYMBOLS", "CRUDEOIL,GOLD").split(",") if x.strip()},
     "S3_FROM": dt.time(*map(int, E("S3_FROM", "16:00").split(":"))),
     "S3_TO": dt.time(*map(int, E("S3_TO", "18:30").split(":"))),
@@ -179,6 +196,12 @@ CFG = {
     "MAX_LOSS_RS_DAY": float(E("MAX_LOSS_RS_DAY", "15000")),
     # day target: once today's closed result (all symbols) reaches this, no new trades today - keep the profit. 0 = off
     "DAY_TARGET_RS": float(E("DAY_TARGET_RS", "5000")),
+    # every strategy: close the trade once it is up about this much a lot (spot points x DELTA x lot size). 0 = off
+    "TP_RS_LOT": float(E("TP_RS_LOT", "2500")),
+    # Strategy 8 (paper only): Strategy 1's signals SOLD instead of bought (bullish signal = sell the ATM PE)
+    "STRATEGY8": E("STRATEGY8", "1") == "1",
+    "S8_SYMBOLS": {x.strip().upper() for x in E("S8_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
+    "SELL_MARGIN_PCT": float(E("SELL_MARGIN_PCT", "12")),   # paper margin for a sold option, % of spot x quantity
     # after the daily stop / day target: setups still go to Telegram as info (no trade, no paper). 0 = silent
     "STOP_ALERTS": E("STOP_ALERTS", "1") == "1",
     # trailing stop-loss in Rs for 1 trade: "profit:locked" steps; above the last step every extra TRAIL_ROUND
@@ -1331,7 +1354,7 @@ def set_strat(n, on, who):
         if strat_on(n) == on:
             return False
         p = os.path.join(CFG["DATA_DIR"], "strategies.json")
-        cur = {k: strat_on(k) for k in ("1", "2", "3")}
+        cur = {k: strat_on(k) for k in ("1", "2", "3", "5", "6", "7", "8")}
         cur[str(n)] = on
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(cur, by=who, at=now_ist().isoformat(timespec="seconds")), f)
@@ -1604,6 +1627,12 @@ class Paper:
     def value(x, spot, prem):
         """(P&L in Rs after costs, exit premium or None, LTP/EST)"""
         slip = CFG["PAPER_SLIP"]
+        if x.get("short"):                           # option SOLD: profit when its premium falls
+            if x["prem_in"] and prem:
+                out = prem + slip
+                return (x["prem_in"] - out) * x["qty"] - x["cost"], out, "LTP"
+            pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
+            return (pts * x["delta"] - slip * (1 if x["prem_in"] else 2)) * x["qty"] - x["cost"], None, "EST"
         if x["prem_in"] and prem:
             out = max(0.0, prem - slip)
             return (out - x["prem_in"]) * x["qty"] - x["cost"], out, "LTP"
@@ -1620,9 +1649,15 @@ class Paper:
                 return ""
             step, qty = bot.inst["step"], bot.inst["lot"] * tr.get("lots", bot.inst["lots"])
             strike = round(tr["entry"] / step) * step
-            prem = self.ltp(bot, strike, tr["side"])
-            prem_in = prem + CFG["PAPER_SLIP"] if prem else None
-            reserve = (prem_in * qty if prem_in else tr["rs"]) + CFG["PAPER_COST"]
+            short = bool(tr.get("short"))
+            opt = ("PE" if tr["side"] == "CE" else "CE") if short else tr["side"]   # a bullish sell = sell the PE
+            prem = self.ltp(bot, strike, opt)
+            if short:
+                prem_in = prem - CFG["PAPER_SLIP"] if prem else None
+                reserve = tr["entry"] * qty * CFG["SELL_MARGIN_PCT"] / 100 + CFG["PAPER_COST"]   # margin, not premium
+            else:
+                prem_in = prem + CFG["PAPER_SLIP"] if prem else None
+                reserve = (prem_in * qty if prem_in else tr["rs"]) + CFG["PAPER_COST"]
             free = self.free_cash()
             if reserve > free:
                 return f"📝 Paper: SKIPPED, needs ₹{reserve:,.0f} but only ₹{free:,.0f} is free"
@@ -1631,9 +1666,11 @@ class Paper:
                 "expiry": bot.expiry if prem_in else None, "qty": qty, "delta": CFG["DELTA"],
                 "cost": CFG["PAPER_COST"], "reserve": reserve, "t": tr["t"].isoformat(), "seen": tr["t"].isoformat(),
                 "spot_in": tr["entry"], "sl": tr["sl"], "tgt": tr["tgt"], "rs": tr["rs"], "why": tr["why"],
-                "prem_in": prem_in, "open": True})
+                "prem_in": prem_in, "open": True, **({"short": True, "opt": opt} if short else {})})
             self.save()
             px = f"₹{prem_in:,.2f}" if prem_in else "no live premium, P&amp;L will be an estimate"
+            if short:
+                return f"📝 Paper: SOLD {strike:.0f} {opt} x {qty} ({px}, margin ₹{reserve:,.0f} blocked)"
             return f"📝 Paper: BOUGHT {strike:.0f} {tr['side']} x {qty} ({px})"
 
     def close(self, bot, spot, why, t, live):
@@ -1641,13 +1678,13 @@ class Paper:
             x = self.find(bot.pkey)
             if not x:
                 return ""
-            prem = self.ltp(bot, x["strike"], x["side"], x["expiry"]) if live else None
+            prem = self.ltp(bot, x["strike"], x.get("opt", x["side"]), x["expiry"]) if live else None
             pnl, prem_out, mode = self.value(x, spot, prem)
             pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
             x.update(open=False, t_out=t.isoformat(), spot_out=spot, prem_out=prem_out, mode=mode, pts=pts,
                      pnl=pnl, exit_why=why)
             self.save()
-            return (f"📝 Paper: SOLD {x['strike']:.0f} {x['side']}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after costs)   "
+            return (f"📝 Paper: {'BOUGHT BACK' if x.get('short') else 'SOLD'} {x['strike']:.0f} {x.get('opt', x['side'])}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after costs)   "
                     f"Balance ₹{self.capital + sum(y['pnl'] for y in self.closed()):,.0f}")
 
     def trail(self, sym, sl, lock):
@@ -1732,7 +1769,7 @@ class Paper:
             b = BOTS.get(x["sym"].split("-S")[0])
             spot = b and (b.spot or (b.a or {}).get("price"))
             if spot:
-                x["pnl"], _, x["mode"] = self.value(x, spot, self.ltp(b, x["strike"], x["side"], x["expiry"]))
+                x["pnl"], _, x["mode"] = self.value(x, spot, self.ltp(b, x["strike"], x.get("opt", x["side"]), x["expiry"]))
             x["selling"] = bool(b and b.trade and b.sell_req is not None and b.sell_req == b.trade["t"])
         for y in rows:                               # "Retest (7,846)" and "Retest (7,900)" are one setup
             y["setup"] = y["why"].split(" (")[0]
@@ -1796,6 +1833,7 @@ class Bot:
         self.s2 = None                                 # the Strategy 2 bot on the same prices
         self.man = None                                # trades bought by hand from the chart (paper)
         self.s3 = None                                 # Strategy 3 (MCX range break, paper)
+        self.extra = []                                # more paper-only strategies (Strategy 5 RSI support, ...)
         self.sess = self.inst["sess"]
         self.demo = demo
         self.exp_alerts = {}
@@ -1939,6 +1977,10 @@ class Bot:
             self.s3.step(notify, enter)
             if self.s3.paper:
                 self.s3.paper.mark(self.s3.pkey, c["t"])
+        for x in self.extra:
+            x.step(notify, enter)
+            if x.paper:
+                x.paper.mark(x.pkey, c["t"])
         if self.man:
             self.man.step(notify)
             if self.man.paper:
@@ -2062,6 +2104,8 @@ class Bot:
             self.s2.on_tick(lo, hi, t, op, live)
         if self.s3:
             self.s3.on_tick(lo, hi, t, op, live)
+        for x in self.extra:
+            x.on_tick(lo, hi, t, op, live)
         if self.man:
             self.man.on_tick(lo, hi, t, op, live)
 
@@ -2080,7 +2124,7 @@ class Bot:
 
     def all_bots(self):
         """This symbol's bots: Strategy 1, Strategy 2, Strategy 3, manual."""
-        return [b for b in (self, self.s2, self.s3, self.man) if b]
+        return [b for b in (self, self.s2, self.s3, *self.extra, self.man) if b]
 
     # ---- first break of the day high / day low after 10:00 (Strategy 1)
     def dh_arm(self, w, a):
@@ -2521,6 +2565,12 @@ class Bot:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif fixed and lo <= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
+        if not msg and CFG["TP_RS_LOT"] > 0:
+            # take profit at Rs TP_RS_LOT for each lot (estimated: spot points x delta x lot size)
+            d = 1 if tr["side"] == "CE" else -1
+            tp = tr["entry"] + d * CFG["TP_RS_LOT"] / (CFG["DELTA"] * self.inst["lot"])
+            if (hi if d == 1 else lo) * d >= tp * d:
+                msg = self.close_trade(tp, f"Profit ₹{CFG['TP_RS_LOT']:,.0f} a lot booked", t, live=live)
         if not msg and CFG["BOOK_LEVELS"] and not self.res_mode() and not tr.get("fixed"):
             msg = self.level_book(tr, lo, hi, t, live)
         if not msg:
@@ -2788,6 +2838,7 @@ class Bot:
         # Strategy 1 trades, then Strategy 2 trades (labelled "S2", entry line in purple)
         both = [(tr, "") for tr in self.trades] + [(tr, "S2 ") for tr in (self.s2.trades if self.s2 else [])] + \
                [(tr, "S3 ") for tr in (self.s3.trades if self.s3 else [])] + \
+               [(tr, x.short + " ") for x in self.extra for tr in x.trades] + \
                [(tr, "MANUAL ") for tr in (self.man.trades if self.man else [])]
         for tr, pre in both:
             up = tr["side"] == "CE"
@@ -2891,6 +2942,7 @@ class Bot:
             *([["S1 day-high rule", self.dh_text(), "or" if self.booked else "w"]] if CFG["DH_RULE"] else []),
             ["S1 box", self.box_text(), "or" if self.box else "w"],
             *([["S3 MCX range", self.s3.text(), "or" if self.s3.rng and not self.s3.rng["used"] else "w"]] if self.s3 else []),
+            *[[x.strat_name, x.text(), "w"] for x in self.extra],
             ["Expiry", self.expiry_text(), "or" if self.is_expiry(now_ist().date()) else "w"],
             ["5-min candle", a["pattern"], "w"],
             ["Updated", now_ist().strftime("%H:%M:%S") + " IST", "mu"],
@@ -3336,6 +3388,271 @@ class Manual(Strategy2):
         return msg, None
 
 
+class PaperStrat(Strategy2):
+    """Base for paper-only strategies: square-off, trailing, one trade at a time, entry hours, Telegram message.
+    A subclass gives signal() -> (direction, stop, why, price, time, target R) or None."""
+    strat, tag, strat_name, short, rr_key = 0, "", "", "", "RR"
+
+    def __init__(self, base):
+        super().__init__(base)
+        self.pkey = base.name + "-" + self.short
+        self.last = None                               # last trade text for the dashboard
+
+    def step(self, notify=True, enter=True):
+        if not self.cs:
+            return
+        c = self.cs[-1]
+        if self.day != c["t"].date():
+            if self.trade and self.day is not None:
+                self.out(self.close_trade(self.cs[-2]["c"] if len(self.cs) > 1 else c["c"], "Square-off time", self.cs[-2]["t"]), notify)
+            self.day, self.losses = c["t"].date(), 0
+            self.new_day()
+        if self.trade and not self.demo and c["t"].time() >= self.sess["sqoff"]:
+            self.out(self.close_trade(c["c"], "Square-off time", c["t"]), notify)
+        if self.trade and self.strat != 8:
+            self.out(self.candle_trail(c, self.a), notify and not CFG["TG_QUIET"])
+        sig = self.signal()
+        if not sig or self.trade or not enter:
+            return
+        d, sl, why, px, t = sig
+        if not self.demo and not (self.entry_from() <= t.time() < self.sess["late"]):
+            return
+        if paused() or not strat_on(self.strat) or day_stop(t.date(), self):
+            return
+        risk = (px - sl) * d
+        if risk <= px * 0.0005:                        # too tight to survive normal wiggle
+            return
+        side = "CE" if d == 1 else "PE"
+        self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG[self.rr_key] * risk,
+                      "why": why, "rs": risk * CFG["DELTA"] * self.inst["lot"] * self.inst["lots"], "r0": risk, "fixed": True}
+        if self.strat == 8:
+            self.trade.update(short=True, tgt=self.base.trade["tgt"])
+            side = "SELL " + ("PE" if d == 1 else "CE")
+        self.trades.append(self.trade)
+        self.last = f"{side} at {px:,.0f} ({t:%d %b %H:%M})"
+        note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
+        tr = self.trade
+        msg = "\n".join([
+            self.tag,
+            {"CE": "🟢 <b>BUY CE (Call)</b>", "PE": "🔴 <b>BUY PE (Put)</b>", "SELL PE": "🟢 <b>SELL PE (Put)</b>",
+             "SELL CE": "🔴 <b>SELL CE (Call)</b>"}[side] + f" — {self.name} {px:,.2f} (paper)",
+            f"Option: {round(px / self.inst['step']) * self.inst['step']:.0f} {side[-2:]} (ATM)",
+            f"Setup: {why}",
+            f"SL (spot): <b>{tr['sl']:,.2f}</b>   " + tgt_text(tr),
+            f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
+            "<i>Paper test strategy. Not advice.</i>"] + ([note] if note else []))
+        if not self.demo:
+            self.out(msg, notify)
+
+    def new_day(self):
+        pass
+
+    def entry_from(self):
+        return self.sess["entry_from"]
+
+    def signal(self):
+        return None
+
+    def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        self.tick_exits(lo, hi, t, op, live)
+
+    def text(self):
+        return ("Off" if not CFG[self.cfg_key] else self.rule_text() + " (paper)") + (f" · last {self.last}" if self.last else "")
+
+
+class Strategy5(PaperStrat):
+    """RSI support pullback (paper only), the trader's own GOLDM method. 15-minute candles:
+    CE: RSI(14) was at or below S5_RSI_LO in the last 4 candles, the low of those candles touched support (lowest low of
+        the ~10 hours before them, from 0.6 ATR under it to S5_NEAR ATR above), and this candle is green and closes above
+        support and above the previous candle's high. Stop = the 4-candle low - 0.1 ATR. Target S5_RR x risk.
+    PE: the mirror at resistance with RSI at or above S5_RSI_HI.
+    Backtest (Dec 2026, estimates): it lost on gold and on NIFTY / BANKNIFTY / SENSEX. Here to collect real paper results."""
+    strat, tag, strat_name, short, rr_key, cfg_key = 5, "📒 <b>STRATEGY 5 (RSI support)</b>", "Strategy 5 (RSI support)", "S5", "S5_RR", "STRATEGY5"
+
+    @staticmethod
+    def enabled(name):
+        return CFG["STRATEGY5"] and name in CFG["S5_SYMBOLS"]
+
+    def signal(self):
+        bars = self.bars15()
+        if len(bars) < 60 or bars[-1]["t"] == self.done15:
+            return None
+        self.done15 = bars[-1]["t"]
+        sig = s5_signal(bars)
+        return sig and (*sig, bars[-1]["c"], bars[-1]["t"] + dt.timedelta(minutes=15))
+
+    def rule_text(self):
+        return f"RSI {CFG['S5_RSI_LO']:g}/{CFG['S5_RSI_HI']:g} at support / resistance"
+
+
+class Strategy6(PaperStrat):
+    """Opening-range breakout (paper only), from the day-trader-skill repo (trader-entry + trader-exit).
+    Range = the first ORB_MIN minutes. CE on the first 5-min candle that CLOSES above the range high (a wick is not
+    enough); PE on the first close below the range low (the repo trades longs only; PE is the mirror for options).
+    Stop = range midpoint. Target S6_RR (2) x risk. Out by square-off. One trade a day."""
+    strat, tag, strat_name, short, rr_key, cfg_key = 6, "📘 <b>STRATEGY 6 (opening range)</b>", "Strategy 6 (opening range)", "S6", "S6_RR", "STRATEGY6"
+
+    @staticmethod
+    def enabled(name):
+        return CFG["STRATEGY6"] and name in CFG["S6_SYMBOLS"]
+
+    def new_day(self):
+        self.orr, self.used = None, False
+
+    def entry_from(self):                              # the repo enters right after the range, not at 10:00
+        return (dt.datetime.combine(dt.date.today(), self.sess["open"]) + dt.timedelta(minutes=CFG["ORB_MIN"])).time()
+
+    def signal(self):
+        c = self.cs[-1]
+        if getattr(self, "used", False):
+            return None
+        day, op = c["t"].date(), self.sess["open"]
+        end = (dt.datetime.combine(day, op) + dt.timedelta(minutes=CFG["ORB_MIN"])).time()
+        if c["t"].time() < end:
+            return None
+        if getattr(self, "orr", None) is None:
+            rg = [x for x in self.cs[-120:] if x["t"].date() == day and op <= x["t"].time() < end]
+            if len(rg) < max(1, CFG["ORB_MIN"] // 5):
+                self.used = True                       # missed the open: no range today
+                return None
+            self.orr = (max(x["h"] for x in rg), min(x["l"] for x in rg))
+        hi, lo = self.orr
+        mid = (hi + lo) / 2
+        t = c["t"] + dt.timedelta(minutes=5)
+        for d, lvl in ((1, hi), (-1, lo)):
+            if (c["c"] - lvl) * d > 0:
+                self.used = True
+                return d, mid, f"Opening-range breakout: 5-min close {'above' if d == 1 else 'below'} the first " \
+                               f"{CFG['ORB_MIN']} min {'high' if d == 1 else 'low'} {lvl:,.2f} (range {lo:,.2f} - {hi:,.2f}, stop at its middle)", c["c"], t
+        return None
+
+    def rule_text(self):
+        o = getattr(self, "orr", None)
+        return (f"Range {o[1]:,.0f} - {o[0]:,.0f}: CE on a close above, PE below" if o else
+                f"Range = first {CFG['ORB_MIN']} min; CE on a close above it, PE below")
+
+
+class Strategy7(PaperStrat):
+    """20-day level breakout (paper only), from the day-trader-skill repo ("level" setup, scanner's breakout_20d).
+    CE on the first 5-min candle that CLOSES above the highest daily close of the last 20 days; PE on a close below the
+    lowest. Stop = S7_ATR x the 14-candle ATR. Target S7_RR (2) x risk. One trade a day per side."""
+    strat, tag, strat_name, short, rr_key, cfg_key = 7, "📕 <b>STRATEGY 7 (20-day level)</b>", "Strategy 7 (20-day level)", "S7", "S7_RR", "STRATEGY7"
+
+    @staticmethod
+    def enabled(name):
+        return CFG["STRATEGY7"] and name in CFG["S7_SYMBOLS"]
+
+    def new_day(self):
+        self.lv, self.done = None, set()
+        closes = {}
+        for x in self.cs[:-1]:
+            if x["t"].date() < self.cs[-1]["t"].date():
+                closes[x["t"].date()] = x["c"]
+        days = sorted(closes)[-20:]
+        if len(days) >= 20:
+            self.lv = (max(closes[d] for d in days), min(closes[d] for d in days))
+
+    def signal(self):
+        c = self.cs[-1]
+        lv = getattr(self, "lv", None)
+        if not lv:
+            return None
+        A = (self.a or {}).get("atr") or 0
+        if not A:
+            return None
+        t = c["t"] + dt.timedelta(minutes=5)
+        for d, lvl in ((1, lv[0]), (-1, lv[1])):
+            if d not in self.done and (c["c"] - lvl) * d > 0:
+                self.done.add(d)
+                return d, c["c"] - d * CFG["S7_ATR"] * A, \
+                    f"20-day breakout: 5-min close {'above the 20-day closing high' if d == 1 else 'below the 20-day closing low'} " \
+                    f"{lvl:,.2f} (stop {CFG['S7_ATR']:g} ATR)", c["c"], t
+        return None
+
+    def rule_text(self):
+        lv = getattr(self, "lv", None)
+        return f"CE above {lv[0]:,.0f}, PE below {lv[1]:,.0f} (20-day closes)" if lv else "needs 20 days of candles"
+
+
+def s5_signal(bars):
+    """(direction, stop, why) for Strategy 5 on finished 15-minute candles, or None."""
+    i = len(bars) - 1
+    look = CFG["S5_LOOK"]
+    if i < look + 5:
+        return None
+    cl = [b["c"] for b in bars]
+    r = rsi_s(cl)
+    A = atr_adx_s(bars, 14)[0][i]
+    if not A or r[i] is None or any(x is None for x in r[i - 3:i + 1]):
+        return None
+    c, p = bars[i], bars[i - 1]
+    recent, past = bars[i - 3:i + 1], bars[i - look:i - 3]
+    sup, res = min(x["l"] for x in past), max(x["h"] for x in past)
+    lo4, hi4 = min(x["l"] for x in recent), max(x["h"] for x in recent)
+    rmin, rmax = min(r[i - 3:i + 1]), max(r[i - 3:i + 1])
+    near = CFG["S5_NEAR"]
+    if rmin <= CFG["S5_RSI_LO"] and sup - 0.6 * A <= lo4 <= sup + near * A and c["c"] > c["o"] and c["c"] > sup and c["c"] > p["h"]:
+        sl = lo4 - 0.1 * A
+        if 0 < c["c"] - sl <= 3 * A:
+            return 1, sl, f"RSI {rmin:.0f} at support {sup:,.0f}, green candle closed back above it"
+    if rmax >= CFG["S5_RSI_HI"] and res - near * A <= hi4 <= res + 0.6 * A and c["c"] < c["o"] and c["c"] < res and c["c"] < p["l"]:
+        sl = hi4 + 0.1 * A
+        if 0 < sl - c["c"] <= 3 * A:
+            return -1, sl, f"RSI {rmax:.0f} at resistance {res:,.0f}, red candle closed back below it"
+    return None
+
+
+class Strategy8(PaperStrat):
+    """Option SELLING (paper only): every Strategy 1 trade is copied as a sale of the opposite ATM option
+    (Strategy 1 BUY CE -> SELL PE, BUY PE -> SELL CE), with the same spot stop, target and exits, so the paper
+    report shows buying vs selling on the same signals. A sale blocks margin (SELL_MARGIN_PCT of spot x quantity)."""
+    strat, tag, strat_name, short, rr_key, cfg_key = 8, "📓 <b>STRATEGY 8 (option selling)</b>", "Strategy 8 (selling S1)", "S8", "RR", "STRATEGY8"
+
+    @staticmethod
+    def enabled(name):
+        return CFG["STRATEGY8"] and name in CFG["S8_SYMBOLS"]
+
+    def new_day(self):
+        self.copied = set()
+
+    def step(self, notify=True, enter=True):
+        self.sync(notify)
+        super().step(notify, enter)
+
+    def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        self.sync(True, live)                         # exits only when Strategy 1's trade exits (same exit, sold)
+
+    def sync(self, notify, live=True):
+        tr = self.trade
+        if not tr:
+            return
+        src = next((x for x in reversed(self.base.trades) if x["t"] == tr["t"]), None)
+        if src is None or not src["open"]:
+            px = src["exit_px"] if src else (self.cs[-1]["c"] if self.cs else tr["entry"])
+            why = src["exit_why"] if src else "Strategy 1 trade gone"
+            msg = self.close_trade(px, why, src["exit_t"] if src else None, live=live)
+            if not self.demo:
+                self.out(msg, notify)
+
+    def signal(self):
+        src = self.base.trade
+        if not src or src["t"] in getattr(self, "copied", set()):
+            return None
+        self.copied.add(src["t"])
+        d = 1 if src["side"] == "CE" else -1
+        return d, src["sl"], "SELL " + ("PE" if d == 1 else "CE") + " on Strategy 1's " + src["side"] + " signal: " + src["why"], \
+            src["entry"], src["t"]
+
+    def entry_from(self):
+        return dt.time(0, 0)                          # Strategy 1 already checked its own hours
+
+    def rule_text(self):
+        return "copies Strategy 1 trades as option SALES (BUY CE -> SELL PE)"
+
+
+PAPER_STRATS = [Strategy5, Strategy6, Strategy7, Strategy8]          # paper-only strategies added to every bot that allows them
+
+
 def attach_s2(bot):
     if CFG["STRATEGY2"] and bot.name not in CFG["S2_SKIP"] and getattr(bot, "s2", None) is None:
         bot.s2 = Strategy2(bot)
@@ -3343,6 +3660,11 @@ def attach_s2(bot):
     if CFG["STRATEGY3"] and bot.name in CFG["S3_SYMBOLS"] and getattr(bot, "s3", None) is None:
         bot.s3 = Strategy3(bot)
         bot.s3.paper = bot.paper
+    for cls in PAPER_STRATS:
+        if cls.enabled(bot.name) and not any(isinstance(x, cls) for x in bot.extra):
+            x = cls(bot)
+            x.paper = bot.paper
+            bot.extra.append(x)
     if getattr(bot, "man", None) is None:
         bot.man = Manual(bot)
         bot.man.paper = bot.paper
@@ -3869,6 +4191,9 @@ class Feed:
                 bot.s2.paper.restore(bot.s2)
             if bot.s3 and bot.s3.paper:
                 bot.s3.paper.restore(bot.s3)
+            for x in bot.extra:
+                if x.paper:
+                    x.paper.restore(x)
             if bot.man and bot.man.paper:
                 bot.man.paper.restore(bot.man)
         if LIVE:

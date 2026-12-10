@@ -119,7 +119,9 @@ For room to target it checks only the previous-day high/low and major psychologi
 
 **Strategy 1 = first break only (`S1_FIRST_ONLY=1`, default):** S1 trades only the first break of the day high (CE) /
 day low (PE) after 10:00, with the fake-break check: the breaking candle is never bought; the next candle must go past its
-high (PE: low), and the 15-min MACD / EMA 9-21 filters still apply. No box break, retest, trendline or re-entry trades.
+high (PE: low), and the 15-min MACD / EMA 9-21 filters still apply. **Box breaks (`S1_BOX=1`)** work the same way:
+the 5-min candle that goes past the box is the signal candle and is never bought; the next candle buys when price goes
+above its high (PE: below its low). No retest, trendline or re-entry trades.
 At most 2 entries a day (`S1_MAX_DAY`), and none after an S1 stop-loss that day. Once in, the trade has no target, no
 trailing stop, no profit booking and no bias-flip exit: only the stop-loss or the square-off at the end of the day
 closes it. `S1_FIRST_ONLY=0` = the old S1 (all setups, trailing). Note: the first-break rule lost about Rs 78k in the
@@ -130,8 +132,7 @@ candle the breakout happens in, as far as it has formed (from its first 5-min ca
 (its high + its low) / 2. `S1_SL_AT=low` = at its low (PE: its high) instead. `S1_SL_PTS` adds points past it (default 0).
 **Stop steps at Fibonacci pivots (`S1_FIB_STEPS=1`):** from yesterday's high, low and close: P = (H + L + C) / 3,
 R1 = P + 0.382 x (H - L), R2 = P + 0.618 x, R3 = P + 1.0 x, then 1.382 / 1.618 / 2.0 (PE: S1, S2 ... below P).
-When price reaches R1 the stop moves to the entry; at R2 to halfway between R1 and R2; at R3 to halfway between R2 and
-R3, and so on. Only levels past the entry count (if the entry is already above R1, the first level above it acts as R1).
+When price reaches R1 the stop moves to the entry; at R2 to R1; at R3 to R2, and so on. Only levels past the entry count (if the entry is already above R1, the first level above it acts as R1).
 The stop never moves back. If no level is left above the entry, the stop stays put. `S1_BREAKEVEN_R` (default 0) can
 also move the stop to the entry at a multiple of the risk. `S1_SL_PTS=-1` = the old stops (box = the other side of the box, retest = 1 ATR
 or more).
@@ -385,3 +386,11 @@ Selling Strategy 1's signals beat buying in both cases. The straddle's result de
 was not added. Selling needs margin: about ₹2 lakh a lot for NIFTY (`SELL_MARGIN_PCT=12`), far more than a buyer's premium,
 and a sold option's loss has no cap.
 
+### Strategy 3 (MCX crude and gold): confirmed entry
+
+`S3_CONFIRM=1` (default): after the 16:00-18:30 range, a finished 15-min candle must close above the range high (PE:
+below the low), be green (PE: red), with RSI(14) above 50 (PE: below), the MACD above its signal line (PE: below) and
+the close above VWAP (PE: below). That candle is the signal: the bot buys when price goes above its high (PE: below its
+low). The stop is the signal candle's low (PE: high), plus `S3_SL_PTS` extra points. Up to `S3_MAX_DAY=2` entries a
+day; a re-entry after an exit needs a new signal candle. `S3_CONFIRM=0` = the old rule (enter on the cross, stop at the
+other side of the range).

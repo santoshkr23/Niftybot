@@ -182,6 +182,12 @@ CFG = {
     "S3_TO": dt.time(*map(int, E("S3_TO", "18:30").split(":"))),
     "S3_LAST": dt.time(*map(int, E("S3_LAST", "22:00").split(":"))),
     "S3_RR": float(E("S3_RR", "1.5")),
+    "S3_CONFIRM": E("S3_CONFIRM", "1") == "1",             # S3 signal = a finished 15-min candle closing past the range
+                                                         # with RSI past 50, MACD above its signal line and close past
+                                                         # VWAP; buy when price goes past its high / low; stop = its
+                                                         # low / high. 0 = old rule (enter on the cross, stop = range)
+    "S3_SL_PTS": float(E("S3_SL_PTS", "0")),               # extra points beyond the 15-min signal candle's low / high
+    "S3_MAX_DAY": int(E("S3_MAX_DAY", "2")),               # S3 entries a day (a re-entry needs a new signal candle)
     "S3_MAX_RISK": float(E("S3_MAX_RISK", "0")),           # Rs at the stop for 1 lot; 0 = no limit
     "S2_MIN_RISK_ATR": float(E("S2_MIN_RISK_ATR", "0.5")),   # stop closer than this x ATR(15m) = skip
     "S2_MAX_TGT_ATR": float(E("S2_MAX_TGT_ATR", "3")),       # target further than this x ATR(15m) = skip
@@ -267,10 +273,12 @@ CFG = {
     "S1_FIRST_ONLY": E("S1_FIRST_ONLY", "1") == "1",   # S1 = only the first break of the day high / low (no box, retest,
                                                        # trendline, re-entry); exit only at the stop-loss or square-off
     "S1_MAX_DAY": int(E("S1_MAX_DAY", "2")),
+    "S1_BOX": E("S1_BOX", "1") == "1",                # also box breaks (first-break-only mode): the candle breaking the box
+                                                     # is the signal; buy when the next candle goes past its high / low
     "S1_BREAKEVEN_R": float(E("S1_BREAKEVEN_R", "0")),  # once price is this many R in profit, the S1 stop moves to the
                                                          # entry, once; 0 = off (the Fibonacci steps below do it at R1)
     "S1_FIB_STEPS": E("S1_FIB_STEPS", "1") == "1",       # S1 stop steps at yesterday's Fibonacci pivots: R1 -> entry,
-                                                         # R2 -> halfway R1-R2, R3 -> halfway R2-R3 ... (PE: S1, S2 ...)          # at most this many S1 entries a day; none after one stop-loss
+                                                         # R2 -> R1, R3 -> R2 ... (PE: S1, S2 ...)          # at most this many S1 entries a day; none after one stop-loss
     "DH_RULE": E("DH_RULE", "0") == "1",      # off: lost Rs 78k in the 100-day test (Jul-Dec 2026)
     "DH_BARS": int(E("DH_BARS", "1")),                      # candles after the first break in which the entry may come
     "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = breaking candle low)
@@ -2120,8 +2128,11 @@ class Bot:
             self.dh_arm(w, a)
         if not (CFG["S1_FIRST_ONLY"] and self.strat == 1):
             self.res_rebreak(w, a)                     # re-entry after a booked level: off in first-break-only mode
-        if self.strat == 1 and not CFG["S1_FIRST_ONLY"]:
-            self.box_arm(w, a)
+        if self.strat == 1:
+            if CFG["S1_FIRST_ONLY"] and CFG["S1_BOX"]:
+                self.box_break_arm(w, a)               # uses the box found before this candle
+            if not CFG["S1_FIRST_ONLY"] or CFG["S1_BOX"]:
+                self.box_arm(w, a)
 
         # trendline breaks (the chart marks every one; Telegram at most once per TL_ALERT_GAP_MINUTES per line)
         for ev in a["tl_events"]:
@@ -2392,7 +2403,24 @@ class Bot:
             return
         self.box = {"hi": hi, "lo": lo, "day": c["t"].date(), "t": box[0]["t"], "atr": (a or {}).get("atr") or avg}
 
+    def box_break_arm(self, w, a):
+        """First-break-only mode: a 5-min candle going past the box is the signal candle (never bought itself). The next
+        candle(s) buy when price goes past its high (PE: low), like the first break of the day; stop from s1_stop."""
+        x, c = self.box, w[-1]
+        if not x or x["day"] != c["t"].date():
+            return
+        for side, d, lvl in (("CE", 1, x["hi"]), ("PE", -1, x["lo"])):
+            if ((c["h"] if d == 1 else c["l"]) - lvl) * d > 0:
+                self.box, self.box_used = None, c["t"]
+                self.dh = [y for y in self.dh if y["side"] != side]
+                self.dh.append({"side": side, "level": lvl, "trig": c["h"] if d == 1 else c["l"], "stop": s1_stop(w, d),
+                                "until": c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1)), "atr": a["atr"] or 1,
+                                "day": c["t"].date(), "t": c["t"], "box": (x["lo"], x["hi"])})
+                return
+
     def box_tick(self, lo, hi, t, op):
+        if CFG["S1_FIRST_ONLY"]:
+            return                                     # box breaks are armed at the candle close (box_break_arm)
         x, now = self.box, t or now_ist()
         if not x or x["day"] != now.date():
             return
@@ -2543,6 +2571,7 @@ class Bot:
         lvl = "day high" if d == 1 else "day low"
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": x["stop"], "tgt": px + d * CFG["RR"] * risk,
                       "why": (f"Booked level {x['level']:,.0f} broken, {why} (smaller lot)" if x.get("re") else
+                              f"Box break {x['box'][0]:,.0f} - {x['box'][1]:,.0f}, {why}" if x.get("box") else
                               f"First break of the {lvl} {x['level']:,.0f}, {why}"), "rs": risk * per_pt, "r0": risk,
                       "lots": lots, "sl_only": CFG["S1_FIRST_ONLY"] and self.strat == 1,
                       "fib": fib_levels(self.cs, t.date(), d, px) if CFG["S1_FIB_STEPS"] and CFG["S1_FIRST_ONLY"] else []}
@@ -2792,7 +2821,7 @@ class Bot:
             while k < len(lv) and ((hi if d == 1 else lo) - lv[k]) * d >= 0:
                 k += 1
             if k > tr.get("fib_k", 0):
-                new = tr["entry"] if k == 1 else round((lv[k - 2] + lv[k - 1]) / 2, 2)
+                new = tr["entry"] if k == 1 else lv[k - 2]   # R1 -> entry; R2 -> R1; R3 -> R2 ...
                 tr["fib_k"] = k
                 if (new - tr["sl"]) * d > 0:           # never moves back
                     tr["sl"], tr["be"] = new, True
@@ -3502,13 +3531,18 @@ class Strategy2(Bot):
 class Strategy3(Strategy2):
     """MCX (crude, gold), paper only: the 16:00-18:30 range (before the US session) is marked; the first time price
     crosses it between 18:30 and 22:00 -> BUY CE above the range high (PE below the low), at that price, inside the
-    candle. SL = other side of the range, target S3_RR (1.5) x risk, one trade a day. The Rs steps trail too."""
+    candle. SL = other side of the range, target S3_RR (1.5) x risk, one trade a day. The Rs steps trail too.
+    S3_CONFIRM=1 (default): a finished 15-min candle must close past the range, green for CE / red for PE, with RSI past
+    50, MACD above (below) its signal line and the close above (below) VWAP. Buy when price goes past that candle's high
+    (low); stop = its low (high). Up to S3_MAX_DAY (2) a day; a re-entry needs a new signal candle after the exit."""
     strat, tag, strat_name = 3, "📙 <b>STRATEGY 3 (MCX)</b>", "Strategy 3 (MCX)"
 
     def __init__(self, base):
         super().__init__(base)
         self.pkey = base.name + "-S3"
         self.rng = None                                # today's range: {"day", "hi", "lo", "used"}
+        self.arm3 = None                               # confirmed 15-min signal candle waiting for its break
+        self.sig3 = None                               # time of the last 15-min candle checked
 
     def step(self, notify=True, enter=True):
         if not self.cs:
@@ -3530,11 +3564,55 @@ class Strategy3(Strategy2):
                     self.out(f"{self.tag}\n📐 <b>{self.name}: today's range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}</b> "
                              f"({CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M})\nBUY CE if price goes above {self.rng['hi']:,.0f}, "
                              f"BUY PE if it goes below {self.rng['lo']:,.0f} (until {CFG['S3_LAST']:%H:%M}). Paper.", notify)
+        if CFG["S3_CONFIRM"]:
+            self.signal3(c)
+
+    def signal3(self, c):
+        """At each finished 15-min candle in the window: a green candle (PE: red) closing past the range with RSI(14) past 50, the MACD above
+        its signal line and the close past VWAP arms an entry above the candle's high (PE: below its low)."""
+        x = self.rng
+        if not x or x["day"] != c["t"].date() or self.trade or not (CFG["S3_TO"] <= c["t"].time() < CFG["S3_LAST"]):
+            return
+        bars = agg(self.cs[-900:], 15, self.sess["open"])
+        if not bars or c["t"] + dt.timedelta(minutes=CFG["TF_MIN"]) < bars[-1]["t"] + dt.timedelta(minutes=15):
+            return                                     # the 15-min candle is not finished yet
+        b = bars[-1]
+        if b["t"] == self.sig3 or b["t"].time() < CFG["S3_TO"]:
+            return
+        self.sig3 = b["t"]
+        today = [t for t in self.trades if t["t"].date() == c["t"].date()]
+        last_out = max((t.get("exit_t") or t["t"] for t in today), default=None)
+        if len(today) >= CFG["S3_MAX_DAY"] or (last_out and b["t"] < last_out):
+            return
+        cl = [y["c"] for y in bars]
+        rsi, h = rsi_s(cl)[-1], macd_hist_s(cl)[-1]
+        vw = vwap_s([y for y in self.cs if y["t"].date() == c["t"].date()])[-1]
+        if rsi is None or h is None:
+            return
+        for d, lvl in ((1, x["hi"]), (-1, x["lo"])):
+            if (b["c"] - lvl) * d > 0 and (b["c"] - b["o"]) * d > 0 and (rsi - 50) * d > 0 and h * d > 0 and (b["c"] - vw) * d > 0:
+                self.arm3 = {"d": d, "trig": b["h"] if d == 1 else b["l"], "t": b["t"], "day": b["t"].date(),
+                             "sl": (b["l"] - CFG["S3_SL_PTS"]) if d == 1 else (b["h"] + CFG["S3_SL_PTS"]),
+                             "until": b["t"] + dt.timedelta(minutes=45), "rsi": rsi, "vw": vw}
+                return
 
     def on_tick(self, lo, hi=None, t=None, op=None, live=True):
         had = self.trade
         self.tick_exits(lo, hi, t, op, live)
         x, now = self.rng, t or now_ist()
+        if CFG["S3_CONFIRM"]:
+            a = self.arm3
+            if (had and not self.trade) or self.trade or not a or a["day"] != now.date():
+                return
+            if now >= a["until"] or (not self.demo and now.time() >= CFG["S3_LAST"]):
+                self.arm3 = None
+                return
+            hi_ = lo if hi is None else hi
+            if now >= a["t"] + dt.timedelta(minutes=15) and ((hi_ if a["d"] == 1 else lo) - a["trig"]) * a["d"] > 0:
+                seen = (op if op is not None else lo) if hi is not None else lo
+                self.arm3 = None
+                self.enter3(a["d"], a["trig"] if (seen - a["trig"]) * a["d"] <= 0 else seen, a["sl"], now, a)
+            return
         if (had and not self.trade) or self.trade or not x or x["used"] or x["day"] != now.date():
             return
         if not self.demo and not (CFG["S3_TO"] <= now.time() < CFG["S3_LAST"]):
@@ -3547,7 +3625,7 @@ class Strategy3(Strategy2):
                 self.enter3(d, lvl if (seen - lvl) * d <= 0 else seen, sl, now)
                 return
 
-    def enter3(self, d, px, sl, t):
+    def enter3(self, d, px, sl, t, sig=None):
         side, risk = ("CE" if d == 1 else "PE"), (px - sl) * d
         per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         skip = None
@@ -3566,7 +3644,11 @@ class Strategy3(Strategy2):
             return
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": sl, "tgt": px + d * CFG["S3_RR"] * risk,
                       "why": f"MCX range break: {'above' if d == 1 else 'below'} the {CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M} "
-                             f"range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}", "rs": risk * per_pt, "r0": risk, "fixed": True}
+                             f"range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}" +
+                             (f", 15-min {sig['t']:%H:%M} candle closed past it (RSI {sig['rsi']:.0f}, MACD "
+                              f"{'above' if d == 1 else 'below'} signal, {'above' if d == 1 else 'below'} VWAP "
+                              f"{sig['vw']:,.0f}); price went past its {'high' if d == 1 else 'low'}" if sig else ""),
+                      "rs": risk * per_pt, "r0": risk, "fixed": True}
         self.trades.append(self.trade)
         note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
         tr = self.trade
@@ -3575,7 +3657,7 @@ class Strategy3(Strategy2):
             f"{'🟢 <b>BUY CE (Call)</b>' if side == 'CE' else '🔴 <b>BUY PE (Put)</b>'} — {self.name} {px:,.2f} (paper)",
             f"Option: {opt_label(px, self.inst['step'], side)}",
             f"Setup: {tr['why']}",
-            f"SL (spot): <b>{tr['sl']:,.2f}</b> (other side of the range)   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
+            f"SL (spot): <b>{tr['sl']:,.2f}</b> ({'15-min signal candle ' + ('low' if d == 1 else 'high') if sig else 'other side of the range'})   Target (spot): <b>{tr['tgt']:,.2f}</b>   "
             f"R:R 1:{CFG['S3_RR']:g}",
             f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Not advice. Respect your stoploss.</i>"] + ([note] if note else []))

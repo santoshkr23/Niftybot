@@ -1956,7 +1956,7 @@ class Bot:
         self.src = "WTI × USD/INR (estimate)" if name == "CRUDEOIL" else self.inst.get("src")
         self.paper = None          # simulated account, shared by all bots
         self.cur = None
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # re-entrant: bars() and full_json() both take it
         self.png = None
         self.last_status = 0
         self.status_sig, self.status_sent = None, 0    # last status sent, so the same one never repeats

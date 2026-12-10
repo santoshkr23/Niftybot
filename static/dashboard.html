@@ -154,9 +154,9 @@ button.card:hover{border-color:#2962ff}
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper,#stocks,#live,#ipo{display:none}
+  #wrap>*,#paper,#stocks,#live,#ipo,#limits{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -175,16 +175,65 @@ button.card:hover{border-color:#2962ff}
   #nav button{min-height:44px}
   body{padding-bottom:calc(48px + env(safe-area-inset-bottom))}
 }
+
+/* ---------- app look: tabs on every screen, cards, motion ---------- */
+:root{--acc:#2962ff;--acc2:#7c4dff;--glass:rgba(23,27,38,.72)}
+body{background:radial-gradient(1200px 600px at 80% -10%,rgba(41,98,255,.10),transparent 60%),radial-gradient(900px 500px at -10% 110%,rgba(124,77,255,.08),transparent 60%),var(--bg)}
+header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgba(255,255,255,.03),0 6px 20px rgba(0,0,0,.25);position:relative;z-index:22}
+.brand{display:flex;align-items:center;gap:7px;font-weight:800;font-size:15px;letter-spacing:.2px;color:#fff;margin-right:4px}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--up);box-shadow:0 0 0 0 rgba(38,208,124,.6);animation:pulse 2s infinite}
+.brand.off i{background:var(--mu);animation:none}
+@keyframes pulse{0%{box-shadow:0 0 0 0 rgba(38,208,124,.55)}70%{box-shadow:0 0 0 8px rgba(38,208,124,0)}100%{box-shadow:0 0 0 0 rgba(38,208,124,0)}}
+.grp{background:#1a1f2c;border:1px solid #232a3a;border-radius:9px}
+.btn{border-radius:7px;transition:background .15s,color .15s,transform .1s}
+.btn:active{transform:scale(.97)}
+.btn.on{background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 2px 10px rgba(41,98,255,.35)}
+#chg b{display:inline-block;padding:3px 10px;border-radius:8px;font-size:15px;font-variant-numeric:tabular-nums;transition:background .6s}
+#chg.fu b{background:rgba(38,208,124,.28)} #chg.fd b{background:rgba(255,77,79,.28)}
+.tile,.card{background:var(--glass);border:1px solid #262d3d;border-radius:12px;backdrop-filter:blur(6px);transition:transform .15s,border-color .15s,box-shadow .15s}
+.card:hover,.tile:hover{transform:translateY(-2px);border-color:#34405a;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.tile b{font-size:19px}
+#paper,#stocks,#ipo,#live,#limits{max-width:1280px;margin:0 auto}
+#wrap,#paper,#stocks,#ipo,#live,#limits{animation:fade .25s ease}
+@keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+#limits{padding:12px}
+#limits .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
+#limits label{display:block;color:var(--mu);font-size:12px}
+#limits input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
+#limits input:focus{outline:2px solid var(--acc);border-color:transparent}
+#limits .btn{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;min-height:42px;font-weight:700;padding:8px 18px}
+#limits .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+#toasts{position:fixed;right:14px;bottom:14px;z-index:60;display:flex;flex-direction:column;gap:8px;pointer-events:none}
+.toast{pointer-events:auto;min-width:240px;max-width:340px;padding:10px 14px;border-radius:12px;background:rgba(22,26,38,.96);border:1px solid #2c3550;border-left:4px solid var(--acc);
+  box-shadow:0 10px 30px rgba(0,0,0,.45);animation:tin .3s ease;font-size:13px}
+.toast.up{border-left-color:var(--up)}.toast.dn{border-left-color:var(--dn)}
+.toast.bye{animation:tout .3s ease forwards}
+@keyframes tin{from{opacity:0;transform:translateX(30px)}to{opacity:1;transform:none}}
+@keyframes tout{to{opacity:0;transform:translateX(30px)}}
+@media (min-width:901px) and (min-height:501px){
+  #nav{display:flex;gap:4px;padding:6px 12px;background:rgba(18,22,33,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:21}
+  #nav button{background:none;border:0;color:var(--mu);font:inherit;font-weight:600;padding:8px 16px;border-radius:9px;cursor:pointer;transition:background .15s,color .15s}
+  #nav button:hover{background:#1c2130;color:#fff}
+  #nav button.on{color:#fff;background:linear-gradient(135deg,var(--acc),var(--acc2));box-shadow:0 2px 12px rgba(41,98,255,.35)}
+  #nav button[data-tab=info],#nav button[data-tab=scan]{display:none}
+  #bPaper,#bStocks,#bIpo,.menu{display:none}
+  body:not([data-tab=chart]) :is(#wrap,#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none!important}
+  body:not([data-tab=paper]) :is(#paper,#live,#limits){display:none!important}
+  body:not([data-tab=stocks]) #stocks{display:none!important}
+  body:not([data-tab=ipo]) #ipo{display:none!important}
+  #cbox{height:calc(100vh - 196px)}
+}
 </style>
 </head>
 <body>
 <header>
+  <span class="brand" id="brand" title="Live prices"><i></i>Niftybot</span>
   <div class="grp" id="syms"></div>
   <span class="sym"><span id="syml">NIFTY</span> · <span id="tfl">5</span> · <span id="srcl">IDX</span></span>
   <span class="ohlc" id="ohlc"></span>
   <span id="chg"></span>
   <div class="grp" id="tfs">
-    <button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
+    <button class="btn" data-tf="0" title="1-second candles from live prices (today, last hour)">1s</button><button class="btn" data-tf="1" title="1-minute candles from live prices (today)">1m</button><button class="btn" data-tf="5">5m</button><button class="btn" data-tf="15">15m</button><button class="btn" data-tf="60">1H</button>
   </div>
   <div class="grp" id="gLay">
     <button class="btn" id="bBan">Banner</button><button class="btn" id="bInfo">Table</button><button class="btn" id="bScan">Scanner</button><span class="menu">INTRADAY</span><button class="btn" id="bPaper">Intraday paper</button><span class="menu">LONG TERM</span><button class="btn" id="bStocks">Long term stocks</button><button class="btn" id="bIpo">IPO</button><button class="btn" id="bLay">Layers ▾</button>
@@ -193,6 +242,7 @@ button.card:hover{border-color:#2962ff}
   <div class="grp" id="gBuy"><button class="btn bce" data-buy="CE" title="Paper trade: buy the ATM call now">Buy CE</button><button class="btn bpe" data-buy="PE" title="Paper trade: buy the ATM put now">Buy PE</button></div>
   <span class="sp"></span><button class="btn" id="bPause" hidden></button><span class="mu" id="upd"></span><a href="/logout">Logout</a>
 </header>
+<nav id="nav"><button data-tab="chart">📈 Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">💼 Intraday</button><button data-tab="stocks">🏦 Long term</button><button data-tab="ipo">🚀 IPO</button></nav>
 <div id="layers"></div>
 <div id="wrap">
   <div id="banner" class="st0"><div class="b-msg" id="bm">Loading…</div><div class="b-why" id="bw"></div><div class="b-mkt" id="bk"></div><div class="b-four" id="bf"></div></div>
@@ -231,8 +281,9 @@ button.card:hover{border-color:#2962ff}
 <section id="ipo"><div class="p-head"><b>IPOs</b><span class="mu" id="iinfo">Loading…</span></div><div id="ires" aria-live="polite"></div></section>
 <div id="live"></div>
 <div id="paper"></div>
+<section id="limits"><p class="mu">Loading limits…</p></section>
+<div id="toasts" aria-live="polite"></div>
 <dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
-<nav id="nav"><button data-tab="chart">Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">Intraday</button><button data-tab="stocks">Long term</button><button data-tab="ipo">IPO</button></nav>
 <script>
 const $ = id => document.getElementById(id);
 const store = {get(k, d){try{const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v)}catch(e){return d}},
@@ -246,7 +297,7 @@ const LAYERS = {vwap:'VWAP', ema:'EMA 9 / 21', bb:'Bollinger Bands', pd:'Prev da
 const lay = Object.assign({vwap:1, ema:1, bb:1, pd:1, st:0, zones:1, psy:1, tl:1, trades:1, rsi:1}, store.get('layers', {}));
 const ui = Object.assign({ban:1, info:1, scan:1, stocks:1, paper:1, ipo:1}, store.get('ui', {}));
 const phoneMQ = matchMedia('(max-width:900px),(max-height:500px)'), isPhone = () => phoneMQ.matches;   // same rule as the CSS
-let tab = store.get('tab', 'chart');
+let tab = (location.hash || '').slice(1) || store.get('tab', 'chart');
 if (!['chart', 'info', 'scan', 'stocks', 'paper', 'ipo'].includes(tab)) tab = 'chart';
 
 const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
@@ -284,13 +335,15 @@ function applyLayers(){
   [sPdc, sPdh, sPdl].forEach(s => s.applyOptions({visible:!!lay.pd})); sSt.applyOptions({visible:!!lay.st});
   $('rsi').classList.toggle('hide', !lay.rsi);
   const ph = isPhone();                 // on a phone the bottom tabs decide what is shown
-  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan], ['stocks', ui.stocks], ['paper', ui.paper], ['live', ui.paper], ['ipo', ui.ipo]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
+  if (!ph && (tab === 'info' || tab === 'scan')) tab = 'chart';   // desktop shows these on the chart
+  [['banner', ui.ban], ['info', ui.info], ['scan', ui.scan]].forEach(([id, on]) => $(id).classList.toggle('hide', !ph && !on));
   document.body.dataset.tab = tab;
   document.querySelectorAll('#nav button').forEach(b => { b.classList.toggle('on', b.dataset.tab === tab); b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false'); });
   $('bPaper').classList.toggle('on', !!ui.paper); $('bStocks').classList.toggle('on', !!ui.stocks); $('bIpo').classList.toggle('on', !!ui.ipo);
   loadStocks(); loadOptions(); loadLT(); loadIPO();
   $('bBan').classList.toggle('on', !!ui.ban); $('bInfo').classList.toggle('on', !!ui.info); $('bScan').classList.toggle('on', !!ui.scan);
   document.querySelectorAll('#tfs .btn').forEach(b => b.classList.toggle('on', +b.dataset.tf === tf));
+  ch.applyOptions({timeScale: {secondsVisible: tf === 0}});
   $('tfl').textContent = tf == 60 ? '1H' : tf; $('syml').textContent = sym;
   document.querySelectorAll('#syms .btn').forEach(b => b.classList.toggle('on', b.dataset.s === sym));
   document.title = sym + ' · OptBuy v14 bot';
@@ -307,7 +360,9 @@ $('bStocks').onclick = () => { ui.stocks ^= 1; store.set('ui', ui); applyLayers(
 $('bIpo').onclick = () => { ui.ipo ^= 1; store.set('ui', ui); applyLayers(); if (ui.ipo) { loadIPO(true); $('ipo').scrollIntoView({behavior:'smooth'}); } };
 $('bPaper').onclick = () => { ui.paper ^= 1; store.set('ui', ui); applyLayers(); if (ui.paper) $('paper').scrollIntoView({behavior:'smooth'}); };
 document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
-  tab = b.dataset.tab; store.set('tab', tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
+  tab = b.dataset.tab; store.set('tab', tab); history.replaceState(null, '', '#' + tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
+  if (tab === 'chart') setTimeout(() => { fitWhenReady(); }, 50);
+  if (tab === 'paper') loadLimits();
 });
 phoneMQ.addEventListener('change', () => { applyLayers(); if (last) renderPanels(last); });
 $('bFit').onclick = () => showLatest();
@@ -406,6 +461,7 @@ function renderPanels(s){
   });
   $('scan').innerHTML = sc + '</table>';
   $('chg').innerHTML = `<b class="${s.chg >= 0 ? 'up' : 'dn'}">${f(s.spot)}  ${s.chg >= 0 ? '+' : ''}${f(s.chg)}%</b>`;
+  flash(s.spot);
   $('upd').textContent = 'updated ' + s.updated;
   placeBanner();
 }
@@ -478,10 +534,10 @@ async function tick(force){
       document.querySelectorAll('#syms .btn').forEach(b => b.onclick = () => { sym = b.dataset.s; store.set('sym', sym); fullKey = null; last = null; applyLayers(); tick(true); });
       applyLayers();
     }
-    window.stNow = s; renderPaper(s.paper); showPause(s.paused);
+    window.stNow = s; renderPaper(s.paper); tradeToasts(s.paper); showPause(s.paused);
     $('srcl').textContent = s.src ? (s.src.startsWith('MCX') ? 'MCX' : 'EST') : 'IDX';
     $('srcl').title = s.src || '';
-    if (!s.ready) { $('bm').textContent = 'Waiting for data…'; return; }
+    if (!s.ready) { $('bm').textContent = s.why || 'Waiting for data…'; return; }
     if (force || s.key !== fullKey) { if (!(await loadFull())) return; }
     if (s.live && lastBar && s.live.time >= lastBar.time) {
       cs.update(s.live);
@@ -931,7 +987,61 @@ function renderIPO(){
   if ($('ires')._h !== h) { $('ires')._h = h; $('ires').innerHTML = h; }
 }
 
-applyLayers(); tick(true); setInterval(tick, 3000); setInterval(() => { loadStocks(); loadOptions(); loadLT(); loadIPO(); }, 5000);
+
+// ---- app touches: price flash, trade toasts, day limits
+let lastSpot = null, lastSym = null, flashT = null;
+function flash(px){
+  if (px == null) return;
+  if (lastSym === sym && lastSpot != null && px !== lastSpot) {
+    const el = $('chg'); el.classList.remove('fu', 'fd'); void el.offsetWidth; el.classList.add(px > lastSpot ? 'fu' : 'fd');
+    clearTimeout(flashT); flashT = setTimeout(() => el.classList.remove('fu', 'fd'), 700);
+  }
+  lastSpot = px; lastSym = sym;
+  $('brand').classList.toggle('off', !!(window.stNow && window.stNow.paused));
+}
+function toast(html, cls = ''){
+  const t = document.createElement('div'); t.className = 'toast ' + cls; t.innerHTML = html;
+  $('toasts').appendChild(t);
+  setTimeout(() => { t.classList.add('bye'); setTimeout(() => t.remove(), 320); }, 6000);
+  t.onclick = () => t.remove();
+}
+let seenOpen = null;
+function tradeToasts(p){
+  if (!p) return;
+  const key = x => [x.sym, x.strike, x.side, x.t].join('|');
+  const now = new Map(p.open.map(x => [key(x), x]));
+  if (seenOpen) {
+    now.forEach((x, k) => { if (!seenOpen.has(k)) toast(`<b>Opened</b> ${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}<br><span class="mu">${esc(x.why || '')}</span>`, 'up'); });
+    seenOpen.forEach((x, k) => { if (!now.has(k)) {
+      const c = (p.recent || []).find(r => key(r) === k);
+      toast(`<b>Closed</b> ${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)} <b class="${pc(c ? c.pnl : 0)}">${c ? rs(c.pnl) : ''}</b>`, c && c.pnl < 0 ? 'dn' : 'up');
+    } });
+  }
+  seenOpen = now;
+}
+async function loadLimits(){
+  if (tab !== 'paper' || $('limits').contains(document.activeElement)) return;   // never wipe what you are typing
+  try {
+    const d = await getJSON('/api/limits');
+    const t = d.today || {};
+    $('limits').innerHTML = `<div class="p-head"><b>Day limits</b><span class="mu">All symbols together. When one is hit, no new trades today; open trades still exit. 0 = off.</span></div>` +
+      `<div class="lim">` + d.limits.map(x => `<label>${esc(x.label)}<input type="number" inputmode="decimal" min="0" max="${x.max}" step="1" data-k="${esc(x.key)}" value="${Math.round(x.value)}"></label>`).join('') + `</div>` +
+      `<div class="row"><button class="btn" id="limSave">Save limits</button><span class="mu">Today: <b class="${pc(t.pnl)}">${rs(t.pnl)}</b> · ${t.losses || 0} losing trades` +
+      `${d.stop ? ` · <b class="or">stopped: ${esc(d.stop)}</b>` : ''}</span></div>` +
+      `<p class="mu">Live (real money) limits stay in nifty-bot.env (LIVE_MAX_LOSS_DAY).</p>`;
+  } catch (e) {}
+}
+$('limits').addEventListener('click', async e => {
+  if (e.target.id !== 'limSave') return;
+  const v = {}; $('limits').querySelectorAll('input[data-k]').forEach(i => { v[i.dataset.k] = i.value; });
+  if (!confirm('Save these day limits?\n\n' + Object.entries(v).map(([k, x]) => k + ': ' + (+x ? (+x).toLocaleString('en-IN') : 'off')).join('\n'))) return;
+  e.target.disabled = true;
+  try { await post('/api/limits', {limits: v}); toast('<b>Day limits saved</b>', 'up'); document.activeElement.blur(); loadLimits(); }
+  catch (err) { toast('<b>Not saved:</b> ' + esc(err.message), 'dn'); }
+  finally { e.target.disabled = false; }
+});
+setInterval(loadLimits, 5000); loadLimits();
+applyLayers(); tick(true); setInterval(tick, 1000); setInterval(() => { loadStocks(); loadOptions(); loadLT(); loadIPO(); }, 5000);
 setInterval(loadPaperStocks, 5000);
 </script>
 </body>

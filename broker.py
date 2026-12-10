@@ -25,6 +25,7 @@ UA = {"User-Agent": "Mozilla/5.0"}
 
 # underlying -> exchange per broker
 KITE_EXCH = {"NIFTY": "NFO", "BANKNIFTY": "NFO", "FINNIFTY": "NFO", "SENSEX": "BFO", "CRUDEOIL": "MCX"}
+MCX_FUT = {"CRUDEOIL": "CRUDEOIL", "GOLD": "GOLDM"}   # bot symbol -> MCX futures used for its live price
 DHAN_SEG = {"NIFTY": ("NSE", "NSE_FNO"), "BANKNIFTY": ("NSE", "NSE_FNO"), "FINNIFTY": ("NSE", "NSE_FNO"),
             "SENSEX": ("BSE", "BSE_FNO"), "CRUDEOIL": ("MCX", "MCX_COMM")}
 
@@ -43,16 +44,22 @@ class BrokerError(Exception):
 
 
 # ------------------------------------------------------------ instruments
-def pick_contract(rows, spot, side, today, now_t, roll_at=dt.time(13, 0)):
-    """Nearest-expiry contract at the strike closest to spot. On expiry day after roll_at, the next expiry."""
+def pick_contract(rows, spot, side, today, now_t, roll_at=dt.time(13, 0), itm=0):
+    """Nearest-expiry contract at the strike closest to spot (itm > 0: that many strikes in the money).
+    On expiry day after roll_at, the next expiry."""
     rows = [r for r in rows if r["side"] == side and r["expiry"] >= today]
     exps = sorted({r["expiry"] for r in rows})
     if exps and exps[0] == today and now_t >= roll_at:
         exps = exps[1:]
     if not exps:
         return None
-    same = [r for r in rows if r["expiry"] == exps[0]]
-    return min(same, key=lambda r: (abs(r["strike"] - spot), r["strike"]))
+    same = sorted((r for r in rows if r["expiry"] == exps[0]), key=lambda r: r["strike"])
+    if not same:
+        return None
+    i = min(range(len(same)), key=lambda j: (abs(same[j]["strike"] - spot), same[j]["strike"]))
+    if itm:                                    # CE in the money = lower strike, PE = higher strike
+        i = max(0, min(len(same) - 1, i - itm if side == "CE" else i + itm))
+    return same[i]
 
 
 class Instruments:
@@ -98,15 +105,17 @@ class Instruments:
 
     def fetch(self):
         out = {k: [] for k in KITE_EXCH}
-        out["CRUDEOIL_FUT"] = []
+        for k in MCX_FUT:
+            out[k + "_FUT"] = []
+        fut_of = {v: k for k, v in MCX_FUT.items()}
         if self.broker == "zerodha":
             for exch in sorted(set(KITE_EXCH.values())):
                 r = requests.get(f"https://api.kite.trade/instruments/{exch}", headers=UA, timeout=60)
                 r.raise_for_status()
                 for x in csv.DictReader(io.StringIO(r.text)):
                     name = x.get("name", "").strip('"')
-                    if name == "CRUDEOIL" and exch == "MCX" and x.get("instrument_type") == "FUT" and x.get("expiry"):
-                        out["CRUDEOIL_FUT"].append({"key": x["tradingsymbol"], "exchange": "MCX", "side": "FUT", "strike": 0.0,
+                    if name in fut_of and exch == "MCX" and x.get("instrument_type") == "FUT" and x.get("expiry"):
+                        out[fut_of[name] + "_FUT"].append({"key": x["tradingsymbol"], "exchange": "MCX", "side": "FUT", "strike": 0.0,
                                                     "expiry": dt.date.fromisoformat(x["expiry"]), "lot": int(float(x["lot_size"])),
                                                     "tick": float(x["tick_size"] or 1), "label": x["tradingsymbol"]})
                         continue
@@ -121,8 +130,8 @@ class Instruments:
             for x in csv.DictReader(io.StringIO(r.text)):
                 sym = x.get("SEM_TRADING_SYMBOL", "")
                 name = sym.split("-", 1)[0]
-                if name == "CRUDEOIL" and x.get("SEM_EXM_EXCH_ID") == "MCX" and x.get("SEM_INSTRUMENT_NAME") == "FUTCOM":
-                    out["CRUDEOIL_FUT"].append({"key": x["SEM_SMST_SECURITY_ID"], "exchange": "MCX_COMM", "side": "FUT", "strike": 0.0,
+                if name in fut_of and x.get("SEM_EXM_EXCH_ID") == "MCX" and x.get("SEM_INSTRUMENT_NAME") == "FUTCOM":
+                    out[fut_of[name] + "_FUT"].append({"key": x["SEM_SMST_SECURITY_ID"], "exchange": "MCX_COMM", "side": "FUT", "strike": 0.0,
                                                 "expiry": dt.date.fromisoformat(x["SEM_EXPIRY_DATE"][:10]),
                                                 "lot": int(float(x["SEM_LOT_UNITS"])), "tick": 1.0, "label": sym})
                     continue
@@ -467,7 +476,8 @@ class LiveDesk:
             self.note(f"LIVE: {sig['sym']} not placed: {why}")
             return
         n = now_ist()
-        inst = pick_contract(self.inst.load().get(sig["sym"], []), sig["spot"], sig["side"], n.date(), n.time())
+        inst = pick_contract(self.inst.load().get(sig["sym"], []), sig["spot"], sig["side"], n.date(), n.time(),
+                             itm=int(self.cfg.get("ITM_STEPS", 0) or 0))
         if not inst:
             raise BrokerError(f"no {sig['sym']} {sig['side']} contract found")
         ltp = self.broker.ltp(inst)
@@ -528,19 +538,19 @@ class LiveDesk:
                       f"({why}). <b>Exit it in your broker app NOW.</b>")
 
     # ---- MCX crude futures price (for the crude chart; works with live trading off)
-    def mcx_contract(self):
-        """Front-month MCX crude futures; moves to the next month 2 days before expiry."""
+    def mcx_contract(self, sym="CRUDEOIL"):
+        """Front-month MCX futures (crude: CRUDEOIL, gold: GOLDM); moves to the next month 2 days before expiry."""
         today = now_ist().date()
-        rows = sorted((r for r in self.inst.load().get("CRUDEOIL_FUT", []) if (r["expiry"] - today).days >= 2),
+        rows = sorted((r for r in self.inst.load().get(sym + "_FUT", []) if (r["expiry"] - today).days >= 2),
                       key=lambda r: r["expiry"])
         if not rows:
-            raise BrokerError("no MCX crude futures contract found")
+            raise BrokerError(f"no MCX {MCX_FUT.get(sym, sym)} futures contract found")
         return rows[0]
 
-    def mcx_ltp(self):
+    def mcx_ltp(self, sym="CRUDEOIL"):
         if not self.broker:
             raise BrokerError("no broker")
-        c = self.mcx_contract()
+        c = self.mcx_contract(sym)
         return self.broker.ltp(c), c["label"]
 
     # ---- after a restart: hand open positions back to their bots

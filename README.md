@@ -1,9 +1,32 @@
 # Niftybot — option buying bot for NIFTY, BANKNIFTY, FINNIFTY, SENSEX, MCX crude oil and MCX gold
 
 Server version of the "CE/PE Option Buying Helper v14" TradingView indicator. It reads live prices
-(NSE every second; SENSEX from Yahoo every 5 s; crude oil = WTI × USD/INR from Yahoo every 5 s,
+(NSE every second; SENSEX from Yahoo every 2 s, `SENSEX_SECONDS`; option chains, futures VWAP and SENSEX run on
+their own threads, so a slow NSE or Yahoo reply never delays the price loop; crude oil = WTI × USD/INR from Yahoo every 5 s,
 in MCX hours 09:00–23:30/23:55), builds 5-minute candles, sends Telegram alerts with
 a chart picture and shows a TradingView-style web dashboard.
+
+## Pre-market report (09:00), ITM strikes, day limits on the dashboard
+
+- **09:00 report** (`PREMARKET=1`, `PREMARKET_TIME`, `PREMARKET_SYMBOLS`; `/premarket` any time): for each index a daily
+  chart picture (last 30 days, EMA 20/50, RSI 14, pivot R2/R1/Pivot/S1/S2 with arrows), the outlook (daily trend + RSI +
+  news mood + overnight global cues: S&P / Nasdaq futures, Nikkei, Hang Seng) and "if it crosses" levels: above R1 next
+  R2 / 20-day high, below S1 next S2 / 20-day low. Then the global prices and the headlines. A rough read, not a forecast.
+- **ITM strikes**: options are bought `ITM_STEPS` strikes in the money (1 = one strike: CE below spot, PE above), also for
+  live orders. Paper estimates use `ITM_DELTA`. Option selling (Strategy 8) stays ATM.
+- **Lots**: `LOTS=3` and `LOTS_BY` 3 for every symbol (paper and alerts). Live orders still use `LIVE_LOTS`.
+- **Paused symbols**: `PAUSE_SYMBOLS=FINNIFTY:2026-12-17,SENSEX:2026-12-17` = no new trades on them until that date.
+- **Day limits**: Rs 10,000 loss or Rs 10,000 profit (all symbols together, MCX included) = no new trades that day.
+  Change them in the dashboard (Intraday tab, *Day limits*); saved in `limits.json`, which wins over `nifty-bot.env`.
+- **Strategy 9: scalping (paper only)** on 1-minute candles built from live prices (NIFTY, BANKNIFTY). Entry when all
+  agree on a finished 1-min candle: EMA 9 crossed EMA 21 in the last 3 candles, MACD histogram on the same side, RSI 14
+  in 50-75 (PE 25-50), the line through the last 15 closes sloping the same way, a green close above the previous high
+  (PE: red below the low), and the 5-min bias not against it. Stop = that signal candle's low (PE: high) and it never
+  moves. No fixed target: once a candle's low is above the entry, a break of the previous candle's low books the profit
+  (PE: the high). Up to 8 a day,
+  3 minutes apart. Not backtested (no free 1-minute history): it builds its own paper record. `S9_ALERTS=1` = Telegram.
+- **Dashboard**: tabs (Chart, Intraday, Long term, IPO; `#paper` etc. in the address), 1s and 1m candles built from
+  live prices, refresh every second, price flashes green / red, pop-ups when a paper trade opens or closes.
 
 ## Strategy 1: first break of the day high / day low (`DH_RULE=1`)
 - After 10:00, only the **first** candle that goes above the day's high counts. **No entry on that candle** (it can be a fake break).
@@ -290,6 +313,8 @@ Test with fake data: `venv/bin/python nifty_bot.py --test` (Telegram) or `DASH_P
 ## Notes
 - NSE often blocks servers outside India. Use an India (Mumbai) server location.
 - 5m and 15m history starts at about 60 days (Yahoo's limit) and grows as the bot saves candles.
+- **Crude oil and gold:** by default price = WTI crude / COMEX gold (Yahoo, about 10 minutes late) × USD/INR, an estimate, so
+  their signals come late and follow the US market. Gold uses the same broker feed as crude below (MCX GOLDM futures).
 - **Crude oil:** by default price = WTI crude (NYMEX) × USD/INR, an estimate. MCX's own website blocks programs, so there's no free
   direct MCX feed. With `MCX_FROM_BROKER=1` and `LIVE_BROKER` set (live trading can stay off), the chart uses the **real MCX crude futures** price from
   your broker (front month; Dhan needs its Data API, Zerodha needs today's login). Older candles are scaled to the MCX level, so

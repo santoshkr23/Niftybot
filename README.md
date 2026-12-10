@@ -117,6 +117,25 @@ and is skipped in a choppy market. ADX and the sideways filter are slow to react
 For room to target it checks only the previous-day high/low and major psychological levels. It won't enter more than
 1.5 ATR from the line. The 2-losses-a-day limit still applies.
 
+**Strategy 1 = first break only (`S1_FIRST_ONLY=1`, default):** S1 trades only the first break of the day high (CE) /
+day low (PE) after 10:00, with the fake-break check: the breaking candle is never bought; the next candle must go past its
+high (PE: low), and the 15-min MACD / EMA 9-21 filters still apply. No box break, retest, trendline or re-entry trades.
+At most 2 entries a day (`S1_MAX_DAY`), and none after an S1 stop-loss that day. Once in, the trade has no target, no
+trailing stop, no profit booking and no bias-flip exit: only the stop-loss or the square-off at the end of the day
+closes it. `S1_FIRST_ONLY=0` = the old S1 (all setups, trailing). Note: the first-break rule lost about Rs 78k in the
+bot's 100-day backtest (with the old exits), so watch its paper results before any live use.
+
+**Strategy 1 stop-loss (`S1_SL_TF=15`, `S1_SL_AT=mid`, default):** every S1 setup puts the stop halfway up the 15-minute
+candle the breakout happens in, as far as it has formed (from its first 5-min candle up to the breakout candle):
+(its high + its low) / 2. `S1_SL_AT=low` = at its low (PE: its high) instead. `S1_SL_PTS` adds points past it (default 0).
+**Stop steps at Fibonacci pivots (`S1_FIB_STEPS=1`):** from yesterday's high, low and close: P = (H + L + C) / 3,
+R1 = P + 0.382 x (H - L), R2 = P + 0.618 x, R3 = P + 1.0 x, then 1.382 / 1.618 / 2.0 (PE: S1, S2 ... below P).
+When price reaches R1 the stop moves to the entry; at R2 to halfway between R1 and R2; at R3 to halfway between R2 and
+R3, and so on. Only levels past the entry count (if the entry is already above R1, the first level above it acts as R1).
+The stop never moves back. If no level is left above the entry, the stop stays put. `S1_BREAKEVEN_R` (default 0) can
+also move the stop to the entry at a multiple of the risk. `S1_SL_PTS=-1` = the old stops (box = the other side of the box, retest = 1 ATR
+or more).
+
 **Wait for a pause (`S1_PAUSE=1`, default):** a Strategy 1 signal is not bought at once. The bot waits up to 3 candles (15 min)
 for a small-body candle (doji, body at most 30% of its range) that holds the move, then buys when a later candle closes above
 that candle's high (CE; below its low for PE) within 2 candles (10 min). Stop-loss just past the pause candle (at least 0.3 ATR),

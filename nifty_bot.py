@@ -194,6 +194,9 @@ CFG = {
     "S1_PAUSE_BODY": float(E("S1_PAUSE_BODY", "0.3")),       # pause candle body <= this x its range
     "S1_PAUSE_WAIT": int(E("S1_PAUSE_WAIT", "3")),           # candles to wait for the pause (3 = 15 min)
     "S1_PAUSE_GO": int(E("S1_PAUSE_GO", "2")),               # candles after the pause for the move (2 = 10 min)
+    "S1_SL_TF": int(E("S1_SL_TF", "15")),          # S1 stop at the 15-min candle the breakout happens in:
+    "S1_SL_AT": E("S1_SL_AT", "mid").strip().lower(),  # mid = halfway between its high and low; low = its low (PE: high)
+    "S1_SL_PTS": float(E("S1_SL_PTS", "0")),      # extra points past that low / high; -1 = the old ATR / box stops
     "S1_PAUSE_SL": E("S1_PAUSE_SL", "pause").strip().lower(),  # pause = stop past the pause candle; signal = keep the signal's stop
     # Strategy 1 news gate: headline mood (same words as /news) decides what Strategy 1 may take.
     #   news bullish (mood >= S1_NEWS_MIN)  -> every CE trigger allowed, PE off
@@ -261,6 +264,13 @@ CFG = {
     "BOX_SKIP": {x.strip().upper() for x in E("BOX_SKIP", "CRUDEOIL").split(",") if x.strip()},             # re-entry after a booked level breaks: % of LOTS (min 1 lot)
     # day-high / day-low fake-out re-entry (Strategy 1): a candle pokes above the day high and closes back below;
     # BUY CE in a following candle when price gets back above VWAP and EMA 9/21 (or breaks the day high again)
+    "S1_FIRST_ONLY": E("S1_FIRST_ONLY", "1") == "1",   # S1 = only the first break of the day high / low (no box, retest,
+                                                       # trendline, re-entry); exit only at the stop-loss or square-off
+    "S1_MAX_DAY": int(E("S1_MAX_DAY", "2")),
+    "S1_BREAKEVEN_R": float(E("S1_BREAKEVEN_R", "0")),  # once price is this many R in profit, the S1 stop moves to the
+                                                         # entry, once; 0 = off (the Fibonacci steps below do it at R1)
+    "S1_FIB_STEPS": E("S1_FIB_STEPS", "1") == "1",       # S1 stop steps at yesterday's Fibonacci pivots: R1 -> entry,
+                                                         # R2 -> halfway R1-R2, R3 -> halfway R2-R3 ... (PE: S1, S2 ...)          # at most this many S1 entries a day; none after one stop-loss
     "DH_RULE": E("DH_RULE", "0") == "1",      # off: lost Rs 78k in the 100-day test (Jul-Dec 2026)
     "DH_BARS": int(E("DH_BARS", "1")),                      # candles after the first break in which the entry may come
     "DH_MAX_RISK": float(E("DH_MAX_RISK", "6000")),         # Rs at the stop for 1 lot (stop = breaking candle low)
@@ -1007,6 +1017,8 @@ def analyze(cs, pcr=None, inst=None):
     low3, high3 = min(x["l"] for x in cs[-3:]), max(x["h"] for x in cs[-3:])
     sl_ce = min(min(low3, lvl_ce if lvl_ce is not None else c["l"]) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
     sl_pe = max(max(high3, lvl_pe if lvl_pe is not None else c["h"]) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
+    if CFG["S1_SL_PTS"] >= 0:                      # stop at the 15-min candle of this signal
+        sl_ce, sl_pe = s1_stop(cs[:i + 1], 1), s1_stop(cs[:i + 1], -1)
     risk_ce, risk_pe = price - sl_ce, sl_pe - price
     room_ce = (res is None or res - price >= risk_ce) and (rv is None or rtl["broken"] or rv <= price or rv - price >= risk_ce)
     room_pe = (sup is None or price - sup >= risk_pe) and (sv is None or stl["broken"] or sv >= price or price - sv >= risk_pe)
@@ -1031,7 +1043,7 @@ def analyze(cs, pcr=None, inst=None):
 
         big = [x for x in [pdh, pdl] + psy_major if x is not None]
         if not all(ok_ce.values()) and fresh(rtl, rv, 1) and green:
-            sl = min(min(low3, rv) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])
+            sl = min(min(low3, rv) - A * CFG["SL_BUF_ATR"], price - A * CFG["SL_ATR_MIN"])                 if CFG["S1_SL_PTS"] < 0 else s1_stop(cs[:i + 1], 1)
             risk = price - sl
             ok = dict(bias=bias == 1, regime=regime not in (2, -1), trigger=True, conf=c["c"] > p["h"],
                       slope=e21[i] > e21_3 and price > e21[i],
@@ -1040,7 +1052,7 @@ def analyze(cs, pcr=None, inst=None):
             if all(ok.values()):
                 ok_ce, why_ce, sl_ce, risk_ce = ok, "Trendline breakout", sl, risk
         if not all(ok_pe.values()) and fresh(stl, sv, -1) and red:
-            sl = max(max(high3, sv) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])
+            sl = max(max(high3, sv) + A * CFG["SL_BUF_ATR"], price + A * CFG["SL_ATR_MIN"])                 if CFG["S1_SL_PTS"] < 0 else s1_stop(cs[:i + 1], -1)
             risk = sl - price
             ok = dict(bias=bias == -1, regime=regime not in (2, 1), trigger=True, conf=c["c"] < p["l"],
                       slope=e21[i] < e21_3 and price < e21[i],
@@ -1485,6 +1497,41 @@ def strat_label(y):
         m = re.search(r"-S(\d)$", y.get("sym", ""))
         n = int(m.group(1)) if m else 1
     return f"Strategy {n} ({STRATS[n][1]})" if n in STRATS else f"Strategy {n}"
+
+
+def s1_stop(cs, d, cur=None):
+    """Strategy 1 stop at the S1_SL_TF-minute candle the breakout happens in, so far (from its first 5-min candle up to
+    the breakout candle): its middle (S1_SL_AT=mid) or its low (CE, d=1) / high (PE), minus / plus S1_SL_PTS points."""
+    seq = list(cs) + ([cur] if cur else [])
+    c, j = seq[-1], len(seq) - 1
+    while j > 0 and seq[j - 1]["t"].date() == c["t"].date():
+        j -= 1
+    first = seq[j]["t"].replace(hour=9, minute=15) if seq[j]["t"].time() >= dt.time(9, 15) else seq[j]["t"]
+    blk = lambda x: int((x["t"] - first).total_seconds() // 60) // max(CFG["S1_SL_TF"], 1)
+    k = blk(c)
+    part = [x for x in seq[j:] if blk(x) == k]
+    pts = max(CFG["S1_SL_PTS"], 0)
+    lo, hi = min(x["l"] for x in part), max(x["h"] for x in part)
+    if CFG["S1_SL_AT"] == "mid":
+        lo = hi = (lo + hi) / 2                        # halfway: half the risk of the full candle
+    return lo - pts if d == 1 else hi + pts
+
+
+FIB_STEPS = (0.382, 0.618, 1.0, 1.382, 1.618, 2.0)
+
+
+def fib_levels(cs, day, d, entry):
+    """Yesterday's Fibonacci pivot levels past the entry, nearest first: CE (d=1) R1, R2, R3 ... above it;
+    PE S1, S2, S3 ... below it. P = (H + L + C) / 3, Rn = P + k x (H - L), Sn = P - k x (H - L)."""
+    prev = [x for x in cs if x["t"].date() < day]
+    if not prev:
+        return []
+    last = prev[-1]["t"].date()
+    y = [x for x in prev if x["t"].date() == last]
+    h, l, c = max(x["h"] for x in y), min(x["l"] for x in y), y[-1]["c"]
+    p, rng = (h + l + c) / 3, h - l
+    lv = [p + d * k * rng for k in FIB_STEPS]
+    return [round(v, 2) for v in lv if (v - entry) * d > 0]
 
 
 def strat_on(n):
@@ -2055,22 +2102,25 @@ class Bot:
         if self.trade:
             if sqoff:
                 events.append(self.close_trade(c["c"], "Square-off time", c["t"]))
+            elif self.trade.get("sl_only"):
+                pass                                   # S1 first break: only the stop-loss (or square-off) closes it
             elif CFG["EXIT_ON_FLIP"] and ((self.trade["side"] == "CE" and a["bias"] == -1) or
                                           (self.trade["side"] == "PE" and a["bias"] == 1)):
                 events.append(self.close_trade(c["c"], "Bias flipped " + ("bearish" if a["bias"] == -1 else "bullish"), c["t"]))
 
-        if self.trade and not sqoff:
+        if self.trade and not sqoff and not self.trade.get("sl_only"):
             m = self.res_check(c, a)
             if m and not (CFG["TG_QUIET"] and self.trade):   # quiet: only when the trade was closed, not "stop moved"
                 events.append(m)
-        if self.trade and not sqoff:
+        if self.trade and not sqoff and not self.trade.get("sl_only"):
             m = self.candle_trail(c, a)
             if m and not CFG["TG_QUIET"]:
                 events.append(m)
-        if CFG["DH_RULE"]:
+        if CFG["DH_RULE"] or (CFG["S1_FIRST_ONLY"] and self.strat == 1):
             self.dh_arm(w, a)
-        self.res_rebreak(w, a)
-        if self.strat == 1:
+        if not (CFG["S1_FIRST_ONLY"] and self.strat == 1):
+            self.res_rebreak(w, a)                     # re-entry after a booked level: off in first-break-only mode
+        if self.strat == 1 and not CFG["S1_FIRST_ONLY"]:
             self.box_arm(w, a)
 
         # trendline breaks (the chart marks every one; Telegram at most once per TL_ALERT_GAP_MINUTES per line)
@@ -2091,7 +2141,7 @@ class Bot:
         day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
         self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused() and strat_on(1))
-        for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] else ("CE", "PE"):
+        for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] or                 (CFG["S1_FIRST_ONLY"] and self.strat == 1) else ("CE", "PE"):   # first-break-only: no other S1 entries
             ok = a["ok_" + side.lower()]
             why = s1_news_gate(self, side, a)
             setup = why is not None and all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
@@ -2179,8 +2229,8 @@ class Bot:
         pz = pd["pause"]
         if pz is not None and (c["c"] - (pz["h"] if s == 1 else pz["l"])) * s > 0:
             A = a["atr"] or r or 1
-            sl = (pz["l"] - 0.1 * A if s == 1 else pz["h"] + 0.1 * A) if CFG["S1_PAUSE_SL"] == "pause" else pd["sl"]
-            if (c["c"] - sl) * s <= 0.3 * A:
+            sl = pd["sl"] if CFG["S1_SL_PTS"] >= 0 or CFG["S1_PAUSE_SL"] != "pause" else                 (pz["l"] - 0.1 * A if s == 1 else pz["h"] + 0.1 * A)          # signal candle stop (S1_SL_PTS)
+            if CFG["S1_SL_PTS"] < 0 and (c["c"] - sl) * s <= 0.3 * A:
                 sl = c["c"] - s * 0.3 * A                  # never a stop inside the noise
             risk = abs(c["c"] - sl)
             self.pend = None
@@ -2295,8 +2345,9 @@ class Bot:
         hi, lo, atr = max(x["h"] for x in today[:-1]), min(x["l"] for x in today[:-1]), a["atr"] or 1
         until = c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1))
         tried = self.__dict__.setdefault("dh_tried", set())
-        for side, broke, lvl, trig, stop in (("CE", c["h"] > hi, hi, c["h"], c["l"] - 0.1 * atr),
-                                             ("PE", c["l"] < lo, lo, c["l"], c["h"] + 0.1 * atr)):
+        new = CFG["S1_SL_PTS"] >= 0                    # stop at the 15-min candle of the break (old: the 5-min candle)
+        for side, broke, lvl, trig, stop in (("CE", c["h"] > hi, hi, c["h"], s1_stop(w, 1) if new else c["l"] - 0.1 * atr),
+                                             ("PE", c["l"] < lo, lo, c["l"], s1_stop(w, -1) if new else c["h"] + 0.1 * atr)):
             if not broke or (c["t"].date(), side) in tried or self.res_blocked(side, c["t"].date()):
                 continue
             tried.add((c["t"].date(), side))           # only the first break of the day counts
@@ -2350,6 +2401,12 @@ class Bot:
         for d, lvl, sl in ((1, x["hi"], x["lo"]), (-1, x["lo"], x["hi"])):
             if ((hi_ if d == 1 else lo) - lvl) * d > 0:
                 px = lvl if (seen - lvl) * d <= 0 else seen
+                if CFG["S1_SL_PTS"] >= 0:                  # stop past the breaking candle, not the far side of the box
+                    cur = self.cur if self.cur and self.cur["t"].date() == now.date() and not self.demo else None
+                    tick = {"t": cur["t"] if cur else now, "l": min(lo, px, cur["l"]) if cur else min(lo, px),
+                            "h": max(hi_, px, cur["h"]) if cur else max(hi_, px)}
+                    done = [y for y in self.cs if y["t"] < tick["t"]]
+                    sl = s1_stop(done, d, tick)            # the 15-min candle the box break happens in
                 self.box, self.box_used = None, now
                 self.box_enter(d, px, sl, x, now)
                 return
@@ -2461,6 +2518,10 @@ class Bot:
             skip = "calls paused / Strategy 1 off"
         elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
             skip = "daily stop"
+        elif CFG["S1_FIRST_ONLY"] and self.strat == 1 and                 len([y for y in self.trades if y["t"].date() == t.date()]) >= CFG["S1_MAX_DAY"]:
+            skip = f"{CFG['S1_MAX_DAY']} S1 entries already today"
+        elif CFG["S1_FIRST_ONLY"] and self.strat == 1 and                 any(y["t"].date() == t.date() and not y["open"] and (y.get("pts") or 0) < 0 for y in self.trades):
+            skip = "an S1 entry hit its stop-loss today: no more S1 today"
         elif not self.cool(side):
             skip = "cooling down after a loss"
         elif risk <= 0.3 * x["atr"]:
@@ -2483,7 +2544,8 @@ class Bot:
         self.trade = {"side": side, "t": t, "entry": px, "open": True, "sl": x["stop"], "tgt": px + d * CFG["RR"] * risk,
                       "why": (f"Booked level {x['level']:,.0f} broken, {why} (smaller lot)" if x.get("re") else
                               f"First break of the {lvl} {x['level']:,.0f}, {why}"), "rs": risk * per_pt, "r0": risk,
-                      "lots": lots}
+                      "lots": lots, "sl_only": CFG["S1_FIRST_ONLY"] and self.strat == 1,
+                      "fib": fib_levels(self.cs, t.date(), d, px) if CFG["S1_FIB_STEPS"] and CFG["S1_FIRST_ONLY"] else []}
         self.set_res(self.trade)
         self.trades.append(self.trade)
         self.signal_now = side
@@ -2605,7 +2667,8 @@ class Bot:
         atr = a["atr"] or 1
         self.dh = [x for x in self.dh if x["side"] != b["side"]]
         self.dh.append({"side": b["side"], "level": b["level"], "trig": c["h"] if d == 1 else c["l"],
-                        "stop": c["l"] - 0.1 * atr if d == 1 else c["h"] + 0.1 * atr, "atr": atr, "re": True,
+                        "stop": (s1_stop(w, d) if CFG["S1_SL_PTS"] >= 0 else c["l"] - 0.1 * atr if d == 1 else c["h"] + 0.1 * atr),
+                        "atr": atr, "re": True,
                         "until": c["t"] + dt.timedelta(minutes=5 * (CFG["DH_BARS"] + 1)), "day": c["t"].date(), "t": c["t"]})
 
     def res_text(self, px, t, atr, n=3):
@@ -2710,8 +2773,9 @@ class Bot:
         sl_fill = tr["sl"] if gap is None else min(tr["sl"], gap) if tr["side"] == "CE" else max(tr["sl"], gap)
         hi = lo if hi is None else hi
         msg = None
-        stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else "Stoploss hit"
-        fixed = (CFG["EXIT_MODE"] == "target" and not self.res_mode()) or tr.get("fixed")
+        stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else             ("Stoploss at entry (breakeven)" if tr["sl"] == tr["entry"] else
+             f"Stoploss moved up at Fibonacci {('R' if tr['side'] == 'CE' else 'S')}{tr.get('fib_k')} hit") if tr.get("be") else "Stoploss hit"
+        fixed = ((CFG["EXIT_MODE"] == "target" and not self.res_mode()) or tr.get("fixed")) and not tr.get("sl_only")
         if tr["side"] == "CE":
             if lo <= tr["sl"]:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
@@ -2722,15 +2786,37 @@ class Bot:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif fixed and lo <= tr["tgt"]:
                 msg = self.close_trade(tr["tgt"], "Target hit", t, live=live)
-        if not msg and CFG["TP_RS_LOT"] > 0:
+        if not msg and tr.get("sl_only"):              # no target, profit booking or trailing: only the stop-loss,
+            d = 1 if tr["side"] == "CE" else -1        # which steps at the Fibonacci levels (and / or breakeven at xR)
+            lv, k = tr.get("fib") or [], tr.get("fib_k", 0)
+            while k < len(lv) and ((hi if d == 1 else lo) - lv[k]) * d >= 0:
+                k += 1
+            if k > tr.get("fib_k", 0):
+                new = tr["entry"] if k == 1 else round((lv[k - 2] + lv[k - 1]) / 2, 2)
+                tr["fib_k"] = k
+                if (new - tr["sl"]) * d > 0:           # never moves back
+                    tr["sl"], tr["be"] = new, True
+                    if self.paper:
+                        self.paper.trail(self.pkey, tr["sl"], None)
+                    name = ("R" if d == 1 else "S") + str(k)
+                    if not CFG["TG_QUIET"] and not self.demo:
+                        tg_text(f"🛡 <b>{self.name}</b> {tr['side']}: price reached Fibonacci {name} {lv[k - 1]:,.2f} - "
+                                f"stop-loss moved to {new:,.2f}" + (" (the entry: no loss now)" if k == 1 else ""))
+            if CFG["S1_BREAKEVEN_R"] > 0 and not tr.get("be") and tr.get("r0") and                     ((hi if d == 1 else lo) - tr["entry"]) * d >= CFG["S1_BREAKEVEN_R"] * tr["r0"]:
+                tr["sl"], tr["be"] = tr["entry"], True
+                if self.paper:
+                    self.paper.trail(self.pkey, tr["sl"], None)
+                msg = None if CFG["TG_QUIET"] else (f"🛡 <b>{self.name}</b> {tr['side']}: up {CFG['S1_BREAKEVEN_R']:g}R - "
+                                                    f"stop-loss moved to the entry {tr['entry']:,.2f} (no loss now)")
+        elif not msg and CFG["TP_RS_LOT"] > 0:
             # take profit at Rs TP_RS_LOT for each lot (estimated: spot points x delta x lot size)
             d = 1 if tr["side"] == "CE" else -1
             tp = tr["entry"] + d * CFG["TP_RS_LOT"] / (CFG["DELTA"] * self.inst["lot"])
             if (hi if d == 1 else lo) * d >= tp * d:
                 msg = self.close_trade(tp, f"Profit ₹{CFG['TP_RS_LOT']:,.0f} a lot booked", t, live=live)
-        if not msg and CFG["BOOK_LEVELS"] and not self.res_mode() and not tr.get("fixed"):
+        if not msg and CFG["BOOK_LEVELS"] and not self.res_mode() and not tr.get("fixed") and not tr.get("sl_only"):
             msg = self.level_book(tr, lo, hi, t, live)
-        if not msg:
+        if not msg and not tr.get("sl_only"):
             # after the stop check: within one candle the low may have come before the high
             msg = self.trail(tr, hi if tr["side"] == "CE" else lo)
             if CFG["TG_QUIET"]:

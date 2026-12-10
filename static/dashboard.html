@@ -45,6 +45,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 #info td{padding:3px 8px;border:1px solid #3a4150;white-space:nowrap}
 #info td:not(.k){white-space:normal;max-width:260px;min-width:110px;line-height:1.3}   /* long text wraps instead of covering the chart */
 #info td.k{color:#b0b6c3}
+.stt{border-collapse:collapse;width:100%;font-size:13px}.stt th,.stt td{padding:6px 8px;border-bottom:1px solid #2a303c;text-align:left;white-space:nowrap}.stt th{color:#b0b6c3;font-weight:500}.stt tr.dim td{opacity:.55}.stt .btn{min-width:56px}.tw{overflow-x:auto}
 /* scanner */
 #scan{position:absolute;left:8px;bottom:30px;z-index:4;background:var(--panel);border:1px solid #3a4150;border-radius:4px;font-size:12px;max-width:calc(100% - 90px);overflow:auto}
 #scan table{border-collapse:collapse}
@@ -475,7 +476,7 @@ function renderPaper(p){
   if (!p) { $('paper').innerHTML = '<div class="mu">Paper trading is off (PAPER=0).</div>'; return; }
   const a = p.all, when = t => esc(t.slice(5, 16).replace('T', ' ')), none = '<div class="mu">None yet</div>';
   const name = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}${x.mode ? ` <span class="tag">${esc(x.mode)}</span>` : ''}`;
-  let h = `<div class="p-head"><b>Intraday trading: indices &amp; options</b><span class="mu">Strategy 1, 2 and 3 · paper only, no real orders. EST = estimate without time decay.</span><a href="/paper.csv">Download CSV</a></div>` +
+  let h = `<div class="p-head"><b>Intraday trading: indices &amp; options</b><span class="mu">All strategies · paper only, no real orders. EST = estimate without time decay.</span><a href="/paper.csv">Download CSV</a></div>` +
     `<p class="mu">Intraday only: index options (NIFTY, BANKNIFTY, FINNIFTY, SENSEX) and MCX (crude, gold). Every trade closes the same day. Long-term stocks are in the Long term menu.</p><div class="tiles">` +
     tile('Balance', '₹' + f(p.balance, 0)) + tile(`Today (${p.today.n})`, rs(p.today.pnl), pc(p.today.pnl)) +
     tile(`All trades (${a.n})`, rs(a.pnl), pc(a.pnl)) + tile('Win rate', a.win_pct == null ? '-' : f(a.win_pct, 0) + '%') +
@@ -485,13 +486,14 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>`;
-  const sw = (window.stNow && window.stNow.strategies) || {1: true, 2: true, 3: true, s2_ready: true, s3_ready: true, s2_skip: []};
-  const icon = {1: '📘', 2: '📗', 3: '📙'}, label = {1: 'Strategy 1', 2: 'Strategy 2', 3: 'Strategy 3 (MCX)'};
-  const sbtn = n => (n == 2 && !sw.s2_ready) || (n == 3 && !sw.s3_ready)
-    ? `<button class="btn" disabled title="Set STRATEGY${n}=1 in nifty-bot.env">${icon[n]} ${label[n]}: off in settings</button>`
-    : `<button class="btn ${sw[n] ? 'on' : 'off'}" data-strat="${n}" title="${sw[n] ? 'Click to stop new entries from this strategy' : 'Click to start this strategy again'}">${icon[n]} ${label[n]}: ${sw[n] ? 'ON' : 'OFF'}</button>`;
-  h += `<div class="ctl">${sbtn(1)}${sbtn(2)}${sbtn(3)}<span class="mu" style="align-self:center">Off = no new entries from it; open trades still exit.` +
-       `${sw.s2_ready && sw.s2_skip && sw.s2_skip.length ? ` Strategy 2 skips ${esc(sw.s2_skip.join(', '))}.` : ''}</span></div>`;
+  const sw = (window.stNow && window.stNow.strategies) || {};
+  const res = r => r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(r.win_pct, 0)}%</span>` : '<span class="mu">-</span>';
+  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Off = no new entries; open trades still exit.</span></h3>' +
+    '<div class="tw"><table class="stt"><tr><th>Strategy</th><th>Today</th><th>All paper trades</th><th></th></tr>' +
+    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
+      (x.ready ? `<button class="btn ${x.on ? 'on' : 'off'}" data-strat="${x.n}" title="${x.on ? 'Click to stop new entries from this strategy' : 'Click to start it again'}">${x.on ? 'ON' : 'OFF'}</button>`
+               : `<button class="btn" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</td></tr>').join('') +
+    '</table></div>' + (sw.s2_skip && sw.s2_skip.length ? `<p class="mu">S2 skips ${esc(sw.s2_skip.join(', '))}.</p>` : '');
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
     `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div>` +
@@ -722,7 +724,7 @@ async function post(url, body){
 $('paper').addEventListener('click', async e => {
   const sb = e.target.closest('[data-strat]');
   if (sb) {
-    const n = +sb.dataset.strat, on = !(window.stNow && window.stNow.strategies && window.stNow.strategies[n]);
+    const n = +sb.dataset.strat, cur = ((window.stNow && window.stNow.strategies && window.stNow.strategies.list) || []).find(x => x.n === n), on = !(cur && cur.on);
     if (!confirm(on ? `Switch Strategy ${n} ON?` : `Switch Strategy ${n} OFF?\n\nNo new entries from it. Open trades still get SL, target and exit alerts.`)) return;
     sb.disabled = true;
     try { await post('/api/strategy', {n, on}); tick(true); }

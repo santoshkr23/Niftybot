@@ -1443,6 +1443,50 @@ def limits_view():
     return [{"key": k, "label": lab, "value": CFG[k], "max": hi} for k, (lab, _, _, hi) in LIMITS.items()]
 
 
+STRATS = {   # n: (short, what it does, setting that must be 1 in nifty-bot.env)
+    1: ("S1", "Day high/low break, box break, retest", None),
+    2: ("S2", "MACD cross / VWAP pullback", "STRATEGY2"),
+    3: ("S3", "MCX crude & gold", "STRATEGY3"),
+    5: ("S5", "RSI at support / resistance", "STRATEGY5"),
+    6: ("S6", "Opening range breakout", "STRATEGY6"),
+    7: ("S7", "20-day high / low", "STRATEGY7"),
+    8: ("S8", "Option selling (copies S1)", "STRATEGY8"),
+    9: ("S9", "Scalping (1-min)", "STRATEGY9"),
+}
+
+
+def strat_num(name):
+    """'Strategy 6 (opening range)' -> 6; 'Manual (chart)' -> None."""
+    m = re.match(r"Strategy (\d)", name or "")
+    return int(m.group(1)) if m else None
+
+
+def strat_list(paper=None):
+    """Every strategy with its switch and paper results (today and all), for the dashboard."""
+    by = {}
+    if paper:
+        for key in ("strategies_today", "strategies"):
+            for g in paper.get(key, []):
+                n = strat_num(g["name"])
+                if n:
+                    by.setdefault(n, {})[key] = {"n": g["n"], "pnl": g["pnl"], "win_pct": g["win_pct"]}
+    return [{"n": n, "short": a, "name": b, "on": strat_on(n), "ready": not k or bool(CFG[k]),
+             "setting": k, "today": by.get(n, {}).get("strategies_today"), "all": by.get(n, {}).get("strategies")}
+            for n, (a, b, k) in STRATS.items()]
+
+
+def strat_label(y):
+    """One name per strategy for a paper trade, also for old records without a "strategy" field
+    (NIFTY-S9 = Strategy 9, GOLD-M = manual, plain NIFTY = Strategy 1)."""
+    n = strat_num(y.get("strategy"))
+    if n is None:
+        if (y.get("strategy") or "").startswith("Manual") or y.get("sym", "").endswith("-M"):
+            return "Manual (chart)"
+        m = re.search(r"-S(\d)$", y.get("sym", ""))
+        n = int(m.group(1)) if m else 1
+    return f"Strategy {n} ({STRATS[n][1]})" if n in STRATS else f"Strategy {n}"
+
+
 def strat_on(n):
     """False when Strategy n is switched off on the dashboard: no new entries from it. Open trades still exit."""
     try:
@@ -1463,7 +1507,7 @@ def set_strat(n, on, who):
             json.dump(dict(cur, by=who, at=now_ist().isoformat(timespec="seconds")), f)
         os.replace(p + ".tmp", p)
     log.info("strategy %s %s by %s", n, "on" if on else "off", who)
-    tag = {1: "📘 <b>STRATEGY 1</b>", 2: "📗 <b>STRATEGY 2</b>", 3: "📙 <b>STRATEGY 3 (MCX)</b>"}[n]
+    tag = f"<b>{STRATS[n][0]}: {STRATS[n][1]}</b>"
     tg_text(f"{tag} switched <b>{'ON' if on else 'OFF'}</b>" +
             ("" if on else "\nNo new entries from it. Open trades still get their SL, target and exit alerts."))
     return True
@@ -1881,7 +1925,7 @@ class Paper:
             x["selling"] = bool(b and b.trade and b.sell_req is not None and b.sell_req == b.trade["t"])
         for y in rows:                               # "Retest (7,846)" and "Retest (7,900)" are one setup
             y["setup"] = y["why"].split(" (")[0]
-            y.setdefault("strategy", "Strategy 1")
+            y["strategy"] = strat_label(y)
 
         def groups(k):
             return [dict(self.stats([y for y in rows if y[k] == v]), name=v) for v in sorted({y[k] for y in rows})]
@@ -1890,6 +1934,8 @@ class Paper:
                 "auto": paper_auto(),
                 "today": self.stats([y for y in rows if y["t_out"][:10] == day]), "all": self.stats(rows),
                 "open": opens, "setups": groups("setup"), "symbols": groups("sym"), "strategies": groups("strategy"),
+                "strategies_today": [dict(self.stats([y for y in rows if y["strategy"] == v and y["t_out"][:10] == day]), name=v)
+                                     for v in sorted({y["strategy"] for y in rows if y["t_out"][:10] == day})],
                 "recent": sorted(rows, key=lambda y: y["t_out"], reverse=True)[:last]}
 
     def message(self):
@@ -1909,7 +1955,7 @@ class Paper:
             out.append(f"{a['est']} of {a['n']} results are estimates (spot x delta, no time decay)")
         for x in v["open"]:
             out.append(f"📌 OPEN {x['sym']} {x['strike']:.0f} {x['side']}: {rs(x.get('pnl'))} ({x.get('mode', 'no price')})")
-        if len(v["strategies"]) > 1 or any(g["name"] != "Strategy 1" for g in v["strategies"]):
+        if len(v["strategies"]) > 1 or any(strat_num(g["name"]) != 1 for g in v["strategies"]):
             out.append("\n<b>By strategy</b>")
             out += [f"{g['name']}: {g['n']} trades, {fmt(g['win_pct'], 0)}% wins, {rs(g['pnl'])}" for g in v["strategies"]]
         if v["setups"]:
@@ -2645,6 +2691,8 @@ class Bot:
 
     def tick_exits(self, lo, hi=None, t=None, op=None, live=True):
         """SL / target check on every price (lo/hi = candle range in demo, op = its open for gaps)."""
+        if t is None and not self.demo:
+            t = now_ist()                              # real exit time, not the start of the 5-min candle
         tr = self.trade
         if not tr:
             self.sell_req = None
@@ -4830,7 +4878,7 @@ def start_web():
         d["paused"] = paused()
         d["strategies"] = {"1": strat_on(1), "2": strat_on(2), "3": strat_on(3), "s3_ready": bool(CFG["STRATEGY3"]),
                            "s2_ready": bool(CFG["STRATEGY2"]),
-                           "s2_skip": sorted(CFG["S2_SKIP"])}
+                           "s2_skip": sorted(CFG["S2_SKIP"]), "list": strat_list(d["paper"])}
         return send(d)
 
     @app.route("/api/full")
@@ -4940,10 +4988,10 @@ def start_web():
         if not ok():
             return jsonify({"error": "login"}), 401
         body = button_body()
-        if not body or body.get("n") not in (1, 2, 3) or not isinstance(body.get("on"), bool):
+        if not body or body.get("n") not in STRATS or not isinstance(body.get("on"), bool):
             return jsonify({"error": "bad request"}), 400
         set_strat(body["n"], body["on"], "dashboard")
-        return jsonify({"1": strat_on(1), "2": strat_on(2), "3": strat_on(3)})
+        return jsonify({str(n): strat_on(n) for n in STRATS})
 
     @app.route("/api/limits", methods=["GET", "POST"])
     def limits_api():

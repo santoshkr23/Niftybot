@@ -22,8 +22,9 @@ a chart picture and shows a TradingView-style web dashboard.
   agree on a finished 1-min candle: EMA 9 crossed EMA 21 in the last 3 candles, MACD histogram on the same side, RSI 14
   in 50-75 (PE 25-50), the line through the last 15 closes sloping the same way, a green close above the previous high
   (PE: red below the low), and the 5-min bias not against it. Stop = that signal candle's low (PE: high) and it never
-  moves. No fixed target: once a candle's low is above the entry, a break of the previous candle's low books the profit
-  (PE: the high). Up to 8 a day,
+  moves. No fixed target: once a candle's low is at least 0.03% above the entry (`S9_BOOK_MIN_PCT`, about 8 NIFTY points,
+  so the option profit covers costs), a break of the previous candle's low books the profit (PE: the high). No scalps in a
+  choppy market: 5-min ADX below 18 (`S9_MIN_ADX`) or a MACD histogram under 0.002% of price (`S9_MIN_HIST_PCT`). Up to 8 a day,
   3 minutes apart. Not backtested (no free 1-minute history): it builds its own paper record. `S9_ALERTS=1` = Telegram.
 - **Dashboard**: tabs (Chart, Intraday, Long term, IPO; `#paper` etc. in the address), 1s and 1m candles built from
   live prices, refresh every second, price flashes green / red, pop-ups when a paper trade opens or closes.

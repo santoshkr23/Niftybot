@@ -223,7 +223,10 @@ CFG = {
     "S9_COOL_MIN": int(E("S9_COOL_MIN", "3")),               # wait after an exit
     "S9_ALERTS": E("S9_ALERTS", "0") == "1",
     "S9_RSI_LO": float(E("S9_RSI_LO", "50")),               # CE needs RSI 50-75 on 1-min (PE: 25-50)
-    "S9_RSI_HI": float(E("S9_RSI_HI", "75")),                 # Telegram for every scalp (off: dashboard only)
+    "S9_RSI_HI": float(E("S9_RSI_HI", "75")),
+    "S9_MIN_ADX": float(E("S9_MIN_ADX", "18")),               # no scalps when the 5-min ADX is below this (choppy)
+    "S9_MIN_HIST_PCT": float(E("S9_MIN_HIST_PCT", "0.002")),  # MACD histogram at least this % of price (weak = skip)
+    "S9_BOOK_MIN_PCT": float(E("S9_BOOK_MIN_PCT", "0.03")),   # book profit only once this % past the entry (covers costs)                 # Telegram for every scalp (off: dashboard only)
     "S8_SYMBOLS": {x.strip().upper() for x in E("S8_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
     "SELL_MARGIN_PCT": float(E("SELL_MARGIN_PCT", "12")),   # paper margin for a sold option, % of spot x quantity
     # after the daily stop / day target: setups still go to Telegram as info (no trade, no paper). 0 = silent
@@ -3810,6 +3813,8 @@ def s9_signal(m1, bias):
     up_x = any(e9[i - 1] <= e21[i - 1] and e9[i] > e21[i] for i in range(k - 2, k + 1))
     dn_x = any(e9[i - 1] >= e21[i - 1] and e9[i] < e21[i] for i in range(k - 2, k + 1))
     info = f"MACD hist {hist:+.1f}, RSI {r:.0f}, trendline {slope:+.2f}/min"
+    if abs(hist) < c[-1] * CFG["S9_MIN_HIST_PCT"] / 100:    # weak MACD: a flat, choppy market
+        return None
     if up_x and e9[k] > e21[k] and hist > 0 and lo <= r <= hi and slope > 0 and bias >= 0 and \
             cur["c"] > cur["o"] and cur["c"] > prev["h"]:
         return 1, cur["l"], f"Scalp CE: 1-min EMA 9/21 cross up, {info}, green close above the last high"
@@ -3842,8 +3847,8 @@ class Strategy9(PaperStrat):
         return None                                    # entries come from on_tick, once a minute
 
     def on_tick(self, lo, hi=None, t=None, op=None, live=True):
-        self.tick_exits(lo, hi, t, op, live)
         now = t if self.demo else now_ist()
+        self.tick_exits(lo, hi, now, op, live)          # real exit time (not the start of the 5-min candle)
         tr = self.trade
         if tr and tr.get("book_at") is not None and (lo - tr["book_at"]) * (1 if tr["side"] == "CE" else -1) <= 0:
             self.out(self.close_trade(tr["book_at"], "Profit booked: a candle broke the previous candle's "
@@ -3863,15 +3868,17 @@ class Strategy9(PaperStrat):
             self.new_day()
         self.done1 = m1[-1]["t"]
         tr = self.trade
-        if tr and m1[-1]["t"] >= tr["t"]:                 # profit exit level = low (CE) / high (PE) of the candle just closed,
+        if tr and m1[-1]["t"] > tr.get("bar1", tr["t"]):  # profit exit level = low (CE) / high (PE) of the candle just closed,
             lvl = m1[-1]["l"] if tr["side"] == "CE" else m1[-1]["h"]   # only once it is past the entry (the SL never moves)
-            if (lvl - tr["entry"]) * (1 if tr["side"] == "CE" else -1) > 0:
-                tr["book_at"] = lvl
+            if (lvl - tr["entry"]) * (1 if tr["side"] == "CE" else -1) >= tr["entry"] * CFG["S9_BOOK_MIN_PCT"] / 100:
+                tr["book_at"] = lvl                     # far enough past the entry that the option profit covers costs
             return
         if self.trade or self.n_today >= CFG["S9_MAX_TRADES"] or (self.free_at and now < self.free_at):
             return
-        a = self.base.a
-        sig = s9_signal(m1[-60:], (a or {}).get("bias", 0))
+        a = self.base.a or {}
+        if a.get("adx", 0) < CFG["S9_MIN_ADX"]:          # choppy (no trend on 5 min): scalps keep getting stopped out
+            return
+        sig = s9_signal(m1[-60:], a.get("bias", 0))
         if not sig:
             return
         d, sl, why = sig
@@ -3880,9 +3887,10 @@ class Strategy9(PaperStrat):
             log.info("%s S9 %s skipped: stop too far", self.name, "CE" if d == 1 else "PE")
             return
         before = self.trade
-        self.try_enter((d, sl, why, px, m1[-1]["t"] + dt.timedelta(minutes=1)), CFG["S9_ALERTS"])
+        self.try_enter((d, sl, why, px, (m1[-1]["t"] + dt.timedelta(minutes=1)) if self.demo else now), CFG["S9_ALERTS"])
         if self.trade is not before and self.trade:
             self.n_today += 1
+            self.trade["bar1"] = m1[-1]["t"]              # the signal candle: profit levels come from candles after it
             if not CFG["S9_RR"]:                          # no fixed target: far away, the trailing stop exits
                 self.trade["tgt"] = px + d * 10 * abs(px - sl)
 

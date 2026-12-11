@@ -106,8 +106,10 @@ CFG = {
     "PREMARKET_SYMBOLS": [x.strip().upper() for x in E("PREMARKET_SYMBOLS", "NIFTY,BANKNIFTY").split(",") if x.strip()],
     # change this label to wipe the paper account once and start again with PAPER_CAPITAL (old file kept as paper.json.old-LABEL)
     "PAPER_RESET": E("PAPER_RESET", "2026-12-05 new strategy"),
-    # add money to the paper account ONCE, keeping all trades: "amount label", e.g. "100000 2026-12-11". A new label adds again
-    "PAPER_TOPUP": E("PAPER_TOPUP", "").strip(),
+    # ADD MONEY TO THE PAPER ACCOUNT (keeps all trades): "amount label". Added ONCE per label.
+    # To add more later, change BOTH the amount and the label (e.g. "50000 2026-12-20"), push, pull and restart.
+    # A PAPER_TOPUP line in nifty-bot.env on the VPS overrides this.
+    "PAPER_TOPUP": E("PAPER_TOPUP", "100000 2026-12-11").strip(),
     "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
     "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
     "PAPER_LTP_SECONDS": 120,

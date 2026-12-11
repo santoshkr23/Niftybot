@@ -238,6 +238,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
+  To add money and keep the trades: `PAPER_TOPUP=100000 2026-12-11` (amount, then any label) and restart; it is added once. A new label adds again.
   To start again: change `PAPER_RESET` to any new label and restart. The old file is kept as `paper.json.old-LABEL` and the account starts with `PAPER_CAPITAL`. The account was reset on 5 Dec 2026 for the new strategy.
 
 ## Dashboard menus: Intraday and Long term

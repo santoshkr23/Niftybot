@@ -106,6 +106,8 @@ CFG = {
     "PREMARKET_SYMBOLS": [x.strip().upper() for x in E("PREMARKET_SYMBOLS", "NIFTY,BANKNIFTY").split(",") if x.strip()],
     # change this label to wipe the paper account once and start again with PAPER_CAPITAL (old file kept as paper.json.old-LABEL)
     "PAPER_RESET": E("PAPER_RESET", "2026-12-05 new strategy"),
+    # add money to the paper account ONCE, keeping all trades: "amount label", e.g. "100000 2026-12-11". A new label adds again
+    "PAPER_TOPUP": E("PAPER_TOPUP", "").strip(),
     "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
     "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
     "PAPER_LTP_SECONDS": 120,
@@ -1759,22 +1761,43 @@ class Paper:
         self.capital, self.trades, self.stocks = CFG["PAPER_CAPITAL"], [], []
         self.prices = {}                             # symbol -> (time, price) for the holdings view
         self.reset = CFG["PAPER_RESET"]
+        self.topups = []                             # labels of PAPER_TOPUP already added
         if path and os.path.exists(path):
             try:
                 with open(path, encoding="utf-8") as f:
                     d = json.load(f)
                 self.capital, self.trades = float(d["capital"]), list(d["trades"])
                 self.stocks = list(d.get("stocks") or [])
+                self.topups = list(d.get("topups") or [])
                 if self.reset and d.get("reset") != self.reset:     # fresh start: keep the old file, begin again
                     old = f"{path}.old-{re.sub(r'[^0-9A-Za-z]+', '-', self.reset).strip('-')}"
                     os.replace(path, old)
                     self.capital, self.trades, self.stocks = CFG["PAPER_CAPITAL"], [], []
                     log.info("paper account reset (%s): old trades kept in %s, new balance ₹%,.0f", self.reset, old, self.capital)
                     self.save()
+                self.topup()
             except (ValueError, KeyError, TypeError) as e:
                 bad = f"{path}.bad-{int(time.time())}"
                 os.replace(path, bad)                # keep the damaged file, never overwrite it
                 log.error("paper file damaged (%s) - moved to %s, starting a new account", e, bad)
+
+    def topup(self):
+        """PAPER_TOPUP="100000 2026-12-11": add the amount to the balance once (the label is remembered)."""
+        parts = CFG["PAPER_TOPUP"].replace(",", "").split(None, 1)
+        if not parts:
+            return
+        try:
+            amt = float(parts[0])
+        except ValueError:
+            log.error("PAPER_TOPUP should be 'amount label', e.g. 100000 2026-12-11")
+            return
+        label = parts[1].strip() if len(parts) > 1 else parts[0]
+        if amt <= 0 or label in self.topups:
+            return
+        self.capital += amt
+        self.topups.append(label)
+        log.info("paper account: ₹%,.0f added (%s), balance ₹%,.0f", amt, label, self.capital)
+        self.save()
 
     def save(self):
         if not self.path:
@@ -1782,7 +1805,8 @@ class Paper:
         try:
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"capital": self.capital, "trades": self.trades, "stocks": self.stocks, "reset": self.reset},
+                json.dump({"capital": self.capital, "trades": self.trades, "stocks": self.stocks, "reset": self.reset,
+                           "topups": self.topups},
                           f, indent=1)
                 f.flush()
                 os.fsync(f.fileno())

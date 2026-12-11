@@ -224,6 +224,15 @@ CFG = {
     "STRATEGY8": E("STRATEGY8", "1") == "1",
     # Strategy 9 (paper only): SCALPING on 1-minute candles built from live prices
     "STRATEGY9": E("STRATEGY9", "1") == "1",
+    # Groww ORB (Backtested by Groww, NIFTY Jan 2020 - Sep 2026): 1-min closes past the opening range, stop = the other
+    # side of the range on a 1-min close, no target, out at square-off, one trade a day per setup
+    "STRATEGY10": E("STRATEGY10", "1") == "1",           # 60-min range breakout: range > 0.5 % of the open, entry before 12:00
+    "STRATEGY11": E("STRATEGY11", "1") == "1",           # 30-min range retest: range <= 0.5 %, entry within 60 min of the first break
+    "STRATEGY12": E("STRATEGY12", "1") == "1",           # 5-min range reversal: entry before 12:00
+    "GROWW_SYMBOLS": {x.strip().upper() for x in E("GROWW_SYMBOLS", "NIFTY").split(",") if x.strip()},
+    "GROWW_PCT": float(E("GROWW_PCT", "0.5")),           # range size split, % of the day's open
+    "GROWW_NOON": dt.time(*map(int, E("GROWW_NOON", "12:00").split(":"))),
+    "GROWW_RETEST_MIN": int(E("GROWW_RETEST_MIN", "60")),
     "S9_SYMBOLS": {x.strip().upper() for x in E("S9_SYMBOLS", "NIFTY,BANKNIFTY").split(",") if x.strip()},
     "S9_RR": float(E("S9_RR", "0")),                         # 0 = no fixed target: the stop trails each candle
     "S9_MAX_RISK_PCT": float(E("S9_MAX_RISK_PCT", "0.12")),  # stop further than this % of price = skip
@@ -1472,12 +1481,32 @@ STRATS = {   # n: (short, what it does, setting that must be 1 in nifty-bot.env)
     7: ("S7", "20-day high / low", "STRATEGY7"),
     8: ("S8", "Option selling (copies S1)", "STRATEGY8"),
     9: ("S9", "Scalping (1-min)", "STRATEGY9"),
+    10: ("S10", "Groww ORB: 60-min breakout", "STRATEGY10"),
+    11: ("S11", "Groww ORB: 30-min retest", "STRATEGY11"),
+    12: ("S12", "Groww ORB: 5-min reversal", "STRATEGY12"),
 }
+
+
+TITLES = {   # Telegram title of each strategy's messages: "S10 - 60-min breakout strategy by Groww"
+    1: "S1 - Day high/low breakout strategy",
+    2: "S2 - MACD cross / VWAP pullback strategy",
+    3: "S3 - MCX crude and gold range breakout strategy",
+    4: "Manual buy (chart)",
+    5: "S5 - RSI support / resistance strategy",
+    6: "S6 - Opening range breakout strategy",
+    7: "S7 - 20-day high / low breakout strategy",
+    8: "S8 - Option selling strategy (copies S1)",
+    9: "S9 - 1-min scalping strategy",
+    10: "S10 - 60-min breakout strategy by Groww",
+    11: "S11 - 30-min retest strategy by Groww",
+    12: "S12 - 5-min reversal strategy by Groww",
+}
+TAG = lambda n: f"<b>{TITLES[n]}</b>"
 
 
 def strat_num(name):
     """'Strategy 6 (opening range)' -> 6; 'Manual (chart)' -> None."""
-    m = re.match(r"Strategy (\d)", name or "")
+    m = re.match(r"Strategy (\d+)", name or "")
     return int(m.group(1)) if m else None
 
 
@@ -1502,7 +1531,7 @@ def strat_label(y):
     if n is None:
         if (y.get("strategy") or "").startswith("Manual") or y.get("sym", "").endswith("-M"):
             return "Manual (chart)"
-        m = re.search(r"-S(\d)$", y.get("sym", ""))
+        m = re.search(r"-S(\d+)$", y.get("sym", ""))
         n = int(m.group(1)) if m else 1
     return f"Strategy {n} ({STRATS[n][1]})" if n in STRATS else f"Strategy {n}"
 
@@ -1556,13 +1585,13 @@ def set_strat(n, on, who):
         if strat_on(n) == on:
             return False
         p = os.path.join(CFG["DATA_DIR"], "strategies.json")
-        cur = {k: strat_on(k) for k in ("1", "2", "3", "5", "6", "7", "8", "9")}
+        cur = {str(k): strat_on(k) for k in STRATS}
         cur[str(n)] = on
         with open(p + ".tmp", "w", encoding="utf-8") as f:
             json.dump(dict(cur, by=who, at=now_ist().isoformat(timespec="seconds")), f)
         os.replace(p + ".tmp", p)
     log.info("strategy %s %s by %s", n, "on" if on else "off", who)
-    tag = f"<b>{STRATS[n][0]}: {STRATS[n][1]}</b>"
+    tag = TAG(n)
     tg_text(f"{tag} switched <b>{'ON' if on else 'OFF'}</b>" +
             ("" if on else "\nNo new entries from it. Open trades still get their SL, target and exit alerts."))
     return True
@@ -2034,7 +2063,7 @@ class Paper:
 
 
 class Bot:
-    strat, tag = 1, "📘 <b>STRATEGY 1</b>"
+    strat, tag = 1, TAG(1)
 
     def __init__(self, name="NIFTY", demo=False):
         self.name, self.inst = name, INSTRUMENTS[name]
@@ -2805,7 +2834,9 @@ class Bot:
         stop_why = f"Trailing stop (locked about ₹{tr['lock']:,.0f})" if tr.get("lock") is not None else             ("Stoploss at entry (breakeven)" if tr["sl"] == tr["entry"] else
              f"Stoploss moved up at Fibonacci {('R' if tr['side'] == 'CE' else 'S')}{tr.get('fib_k')} hit") if tr.get("be") else "Stoploss hit"
         fixed = ((CFG["EXIT_MODE"] == "target" and not self.res_mode()) or tr.get("fixed")) and not tr.get("sl_only")
-        if tr["side"] == "CE":
+        if tr.get("close_stop"):
+            pass                                       # Groww ORB: the stop is a 1-minute CLOSE past it (on_tick)
+        elif tr["side"] == "CE":
             if lo <= tr["sl"]:
                 msg = self.close_trade(tr["sl"], stop_why, t, sl_fill, live)
             elif fixed and hi >= tr["tgt"]:
@@ -2831,7 +2862,7 @@ class Bot:
                     if not CFG["TG_QUIET"] and not self.demo:
                         tg_text(f"🛡 <b>{self.name}</b> {tr['side']}: price reached Fibonacci {name} {lv[k - 1]:,.2f} - "
                                 f"stop-loss moved to {new:,.2f}" + (" (the entry: no loss now)" if k == 1 else ""))
-            if CFG["S1_BREAKEVEN_R"] > 0 and not tr.get("be") and tr.get("r0") and                     ((hi if d == 1 else lo) - tr["entry"]) * d >= CFG["S1_BREAKEVEN_R"] * tr["r0"]:
+            if CFG["S1_BREAKEVEN_R"] > 0 and self.strat == 1 and not tr.get("be") and tr.get("r0") and                     ((hi if d == 1 else lo) - tr["entry"]) * d >= CFG["S1_BREAKEVEN_R"] * tr["r0"]:
                 tr["sl"], tr["be"] = tr["entry"], True
                 if self.paper:
                     self.paper.trail(self.pkey, tr["sl"], None)
@@ -3362,7 +3393,7 @@ class Strategy2(Bot):
               on a break of the holding candle's high; stop = low of the two candles.
     PE is the mirror. Skipped when the stop is under S2_MIN_RISK_ATR x ATR, the target over S2_MAX_TGT_ATR x ATR,
     or (where NSE gives them) the ATM option's IV / bid-ask spread is too high."""
-    strat, tag = 2, "📗 <b>STRATEGY 2</b>"
+    strat, tag = 2, TAG(2)
 
     def __init__(self, base):
         super().__init__(base.name, demo=base.demo)
@@ -3535,7 +3566,7 @@ class Strategy3(Strategy2):
     S3_CONFIRM=1 (default): a finished 15-min candle must close past the range, green for CE / red for PE, with RSI past
     50, MACD above (below) its signal line and the close above (below) VWAP. Buy when price goes past that candle's high
     (low); stop = its low (high). Up to S3_MAX_DAY (2) a day; a re-entry needs a new signal candle after the exit."""
-    strat, tag, strat_name = 3, "📙 <b>STRATEGY 3 (MCX)</b>", "Strategy 3 (MCX)"
+    strat, tag, strat_name = 3, TAG(3), "Strategy 3 (MCX)"
 
     def __init__(self, base):
         super().__init__(base)
@@ -3676,7 +3707,7 @@ class Strategy3(Strategy2):
 
 class Manual(Strategy2):
     """Option bought by hand from the chart (paper only): same stop and trailing as the strategies."""
-    strat, tag, strat_name = 4, "✋ <b>MANUAL BUY</b>", "Manual (chart)"
+    strat, tag, strat_name = 4, TAG(4), "Manual (chart)"
 
     def __init__(self, base):
         super().__init__(base)
@@ -3756,7 +3787,7 @@ class PaperStrat(Strategy2):
             self.new_day()
         if self.trade and not self.demo and c["t"].time() >= self.sess["sqoff"]:
             self.out(self.close_trade(c["c"], "Square-off time", c["t"]), notify)
-        if self.trade and self.strat not in (8, 9):
+        if self.trade and self.strat not in (8, 9) and not self.trade.get("sl_only"):
             self.out(self.candle_trail(c, self.a), notify and not CFG["TG_QUIET"])
         self.try_enter(self.signal(), notify, enter)
 
@@ -3787,7 +3818,7 @@ class PaperStrat(Strategy2):
              "SELL CE": "🔴 <b>SELL CE (Call)</b>"}[side] + f" — {self.name} {px:,.2f} (paper)",
             f"Option: {opt_label(px, self.inst['step'], side)}",
             f"Setup: {why}",
-            f"SL (spot): <b>{tr['sl']:,.2f}</b>   " + tgt_text(tr),
+            f"SL (spot): <b>{tr['sl']:,.2f}</b>   " + (getattr(self, "EXIT_NOTE", "") or tgt_text(tr)),
             f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}",
             "<i>Paper test strategy. Not advice.</i>"] + ([note] if note else []))
         if not self.demo:
@@ -3816,7 +3847,7 @@ class Strategy5(PaperStrat):
         support and above the previous candle's high. Stop = the 4-candle low - 0.1 ATR. Target S5_RR x risk.
     PE: the mirror at resistance with RSI at or above S5_RSI_HI.
     Backtest (Dec 2026, estimates): it lost on gold and on NIFTY / BANKNIFTY / SENSEX. Here to collect real paper results."""
-    strat, tag, strat_name, short, rr_key, cfg_key = 5, "📒 <b>STRATEGY 5 (RSI support)</b>", "Strategy 5 (RSI support)", "S5", "S5_RR", "STRATEGY5"
+    strat, tag, strat_name, short, rr_key, cfg_key = 5, TAG(5), "Strategy 5 (RSI support)", "S5", "S5_RR", "STRATEGY5"
 
     @staticmethod
     def enabled(name):
@@ -3839,7 +3870,7 @@ class Strategy6(PaperStrat):
     Range = the first ORB_MIN minutes. CE on the first 5-min candle that CLOSES above the range high (a wick is not
     enough); PE on the first close below the range low (the repo trades longs only; PE is the mirror for options).
     Stop = range midpoint. Target S6_RR (2) x risk. Out by square-off. One trade a day."""
-    strat, tag, strat_name, short, rr_key, cfg_key = 6, "📘 <b>STRATEGY 6 (opening range)</b>", "Strategy 6 (opening range)", "S6", "S6_RR", "STRATEGY6"
+    strat, tag, strat_name, short, rr_key, cfg_key = 6, TAG(6), "Strategy 6 (opening range)", "S6", "S6_RR", "STRATEGY6"
 
     @staticmethod
     def enabled(name):
@@ -3885,7 +3916,7 @@ class Strategy7(PaperStrat):
     """20-day level breakout (paper only), from the day-trader-skill repo ("level" setup, scanner's breakout_20d).
     CE on the first 5-min candle that CLOSES above the highest daily close of the last 20 days; PE on a close below the
     lowest. Stop = S7_ATR x the 14-candle ATR. Target S7_RR (2) x risk. One trade a day per side."""
-    strat, tag, strat_name, short, rr_key, cfg_key = 7, "📕 <b>STRATEGY 7 (20-day level)</b>", "Strategy 7 (20-day level)", "S7", "S7_RR", "STRATEGY7"
+    strat, tag, strat_name, short, rr_key, cfg_key = 7, TAG(7), "Strategy 7 (20-day level)", "S7", "S7_RR", "STRATEGY7"
 
     @staticmethod
     def enabled(name):
@@ -3955,7 +3986,7 @@ class Strategy8(PaperStrat):
     """Option SELLING (paper only): every Strategy 1 trade is copied as a sale of the opposite ATM option
     (Strategy 1 BUY CE -> SELL PE, BUY PE -> SELL CE), with the same spot stop, target and exits, so the paper
     report shows buying vs selling on the same signals. A sale blocks margin (SELL_MARGIN_PCT of spot x quantity)."""
-    strat, tag, strat_name, short, rr_key, cfg_key = 8, "📓 <b>STRATEGY 8 (option selling)</b>", "Strategy 8 (selling S1)", "S8", "RR", "STRATEGY8"
+    strat, tag, strat_name, short, rr_key, cfg_key = 8, TAG(8), "Strategy 8 (selling S1)", "S8", "RR", "STRATEGY8"
 
     @staticmethod
     def enabled(name):
@@ -4050,7 +4081,7 @@ class Strategy9(PaperStrat):
     Skipped if the stop is further than S9_MAX_RISK_PCT % of price. Optional time exit S9_MAX_MIN (0 = off).
     At most S9_MAX_TRADES a day per symbol, S9_COOL_MIN minutes between trades. Not backtested: there is no free
     1-minute history, so this collects its own paper results."""
-    strat, tag, strat_name, short, rr_key, cfg_key = 9, "⚡ <b>STRATEGY 9 (scalping)</b>", "Strategy 9 (scalping)", "S9", "S9_RR", "STRATEGY9"
+    strat, tag, strat_name, short, rr_key, cfg_key = 9, TAG(9), "Strategy 9 (scalping)", "S9", "S9_RR", "STRATEGY9"
 
     @staticmethod
     def enabled(name):
@@ -4126,7 +4157,162 @@ class Strategy9(PaperStrat):
                 f"booked when a candle breaks the previous one; {tgt}; max {CFG['S9_MAX_TRADES']} a day")
 
 
-PAPER_STRATS = [Strategy5, Strategy6, Strategy7, Strategy8, Strategy9]          # paper-only strategies added to every bot that allows them
+class GrowwORB(PaperStrat):
+    """Groww ORB (paper only), from "Opening Range Breakout Strategy Backtested on Nifty" (Backtested by Groww, ORB
+    part 1: 1,668 NIFTY sessions, Jan 2020 - Sep 2026, spot points before costs). The range is the high / low of the
+    first OR_MIN minutes from 09:15. Signals are 1-minute CLOSES (5-minute closes if there are no live ticks yet).
+    Stop = the other side of the range, hit only by a 1-minute close past it. No target, no trailing: out at
+    square-off. One trade a day. Each subclass is the filtered setup the video picked for its range length."""
+    rr_key, min_risk, OR_MIN = "S6_RR", 0.0001, 60
+    EXIT_NOTE = "(needs a 1-min close past it)   No target, no trailing: out at square-off"
+
+    @classmethod
+    def enabled(cls, name):
+        return CFG[cls.cfg_key] and name in CFG["GROWW_SYMBOLS"]
+
+    def new_day(self):
+        self.orr, self.used, self.first, self.inside, self.done1 = None, False, None, False, None
+
+    def range_end(self, day):
+        return dt.datetime.combine(day, self.sess["open"]) + dt.timedelta(minutes=self.OR_MIN)
+
+    def entry_from(self):
+        return self.range_end(dt.date.today()).time()
+
+    def get_range(self, day):
+        if self.orr is None:
+            rg = [x for x in self.cs[-200:] if x["t"].date() == day and
+                  self.sess["open"] <= x["t"].time() < self.range_end(day).time()]
+            if len(rg) < max(1, self.OR_MIN // 5):
+                return None
+            hi, lo = max(x["h"] for x in rg), min(x["l"] for x in rg)
+            self.orr = {"hi": hi, "lo": lo, "pct": (hi - lo) / rg[0]["o"] * 100}
+        return self.orr
+
+    def signal(self):
+        c = self.cs[-1]
+        if self.has_ticks(c["t"].date()):
+            return None                                # live: 1-minute candles in on_tick
+        self.bar(dict(c, t=c["t"] + dt.timedelta(minutes=5)), notify=True)
+        return None
+
+    def has_ticks(self, day):
+        m1 = self.base.bars(1)
+        return bool(m1) and m1[-1]["t"].date() == day
+
+    def on_tick(self, lo, hi=None, t=None, op=None, live=True):
+        self.tick_exits(lo, hi, t, op, live)           # manual sells only: the stop needs a 1-minute close
+        m1 = self.base.bars(1)[:-1]                    # finished 1-minute candles
+        if not m1 or m1[-1]["t"] == getattr(self, "done1", None):
+            return
+        if getattr(self, "day", None) != m1[-1]["t"].date():
+            self.day, self.losses = m1[-1]["t"].date(), 0
+            self.new_day()
+        self.done1 = m1[-1]["t"]
+        self.bar(dict(m1[-1], t=m1[-1]["t"] + dt.timedelta(minutes=1)), notify=True)
+
+    def bar(self, c, notify=True):
+        """One finished candle; c["t"] = its END time (the entry / exit time)."""
+        tr, cl, now = self.trade, c["c"], c["t"]
+        if tr:
+            d = 1 if tr["side"] == "CE" else -1
+            if (cl - tr["sl"]) * d < 0:
+                self.out(self.close_trade(cl, f"Stoploss: candle closed {'below the range low' if d == 1 else 'above the range high'}"
+                                          f" {tr['sl']:,.2f}", now), notify)
+            return
+        day = now.date()
+        if getattr(self, "used", True) or now <= self.range_end(day):
+            return
+        r = self.get_range(day)
+        if not r:
+            self.used = True
+            return
+        side = 1 if cl > r["hi"] else -1 if cl < r["lo"] else 0
+        sig = self.rule(side, r, now)
+        if sig:
+            d, why = sig
+            self.used = True
+            self.try_enter((d, r["lo"] if d == 1 else r["hi"], why, cl, now), notify)
+            if self.trade and self.trade["t"] == now:
+                self.trade.update(sl_only=True, close_stop=True, fib=[], tgt=cl + d * 100 * abs(cl - self.trade["sl"]))
+
+    def rule(self, side, r, now):
+        return None
+
+    def fmt(self, r):
+        return f"{self.OR_MIN}-min range {r['lo']:,.2f} - {r['hi']:,.2f} ({r['pct']:.2f} %)"
+
+    def rule_text(self):
+        o = getattr(self, "orr", None)
+        return (self.fmt(o) + ": " if o else f"Range = first {self.OR_MIN} min: ") + self.RULE
+
+
+class Strategy10(GrowwORB):
+    """60-min breakout: the first 1-min close past the range, if the range is > GROWW_PCT % of the open and it comes
+    before 12:00 (video: 648 trades, about 7,000 points; unfiltered 1,579 trades, 8,346 points, 51 % win rate)."""
+    strat, tag, strat_name, short, cfg_key = 10, TAG(10), "Strategy 10 (Groww ORB 60-min breakout)", "S10", "STRATEGY10"
+    OR_MIN, RULE = 60, "first 1-min close past it, range > 0.5 %, before 12:00; stop = other side"
+
+    def rule(self, side, r, now):
+        if not side:
+            return None
+        self.used = True                               # only the first breakout of the day counts
+        if r["pct"] <= CFG["GROWW_PCT"] or now.time() >= CFG["GROWW_NOON"]:
+            return None
+        return side, f"Groww ORB 60-min breakout: 1-min close {'above' if side == 1 else 'below'} the {self.fmt(r)}"
+
+
+class Strategy11(GrowwORB):
+    """30-min retest: after the first 1-min close past the range, a close back inside, then a close past the SAME side
+    again = entry; range <= GROWW_PCT % and entry within GROWW_RETEST_MIN of the first break (video: about 6,487 points)."""
+    strat, tag, strat_name, short, cfg_key = 11, TAG(11), "Strategy 11 (Groww ORB 30-min retest)", "S11", "STRATEGY11"
+    OR_MIN, RULE = 30, "break, back inside, close past the same side again within 60 min; range <= 0.5 %; stop = other side"
+
+    def rule(self, side, r, now):
+        if self.first is None:
+            if side:
+                self.first = (side, now)
+                if r["pct"] > CFG["GROWW_PCT"]:
+                    self.used = True                   # big range: the retest did badly
+            return None
+        f, t0 = self.first
+        if now - t0 > dt.timedelta(minutes=CFG["GROWW_RETEST_MIN"]):
+            self.used = True
+            return None
+        if not side:
+            self.inside = True
+        elif side == f and self.inside:
+            return f, (f"Groww ORB 30-min retest: broke {'above' if f == 1 else 'below'} at {t0:%H:%M}, came back inside, "
+                       f"1-min close past it again; {self.fmt(r)}")
+        elif side == -f:
+            self.used = True                           # crossed the whole range: not a retest
+        return None
+
+
+class Strategy12(GrowwORB):
+    """5-min reversal: the first 1-min close past one side, back inside, then a 1-min close past the OTHER side = entry
+    that way, before 12:00. Stop = the side broken first (video: 599 trades, about 5,424 points)."""
+    strat, tag, strat_name, short, cfg_key = 12, TAG(12), "Strategy 12 (Groww ORB 5-min reversal)", "S12", "STRATEGY12"
+    OR_MIN, RULE = 5, "break one side, back inside, close past the other side before 12:00; stop = the side broken first"
+
+    def rule(self, side, r, now):
+        if now.time() >= CFG["GROWW_NOON"]:
+            self.used = True
+            return None
+        if self.first is None:
+            if side:
+                self.first = (side, now)
+            return None
+        f, t0 = self.first
+        if not side:
+            self.inside = True
+        elif side == -f and self.inside:
+            return -f, (f"Groww ORB 5-min reversal: broke {'above' if f == 1 else 'below'} at {t0:%H:%M}, failed, 1-min close "
+                        f"{'below' if f == 1 else 'above'} the other side; {self.fmt(r)}")
+        return None
+
+
+PAPER_STRATS = [Strategy5, Strategy6, Strategy7, Strategy8, Strategy9, Strategy10, Strategy11, Strategy12]          # paper-only strategies added to every bot that allows them
 
 
 def attach_s2(bot):

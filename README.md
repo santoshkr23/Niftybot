@@ -394,3 +394,20 @@ the close above VWAP (PE: below). That candle is the signal: the bot buys when p
 low). The stop is the signal candle's low (PE: high), plus `S3_SL_PTS` extra points. Up to `S3_MAX_DAY=2` entries a
 day; a re-entry after an exit needs a new signal candle. `S3_CONFIRM=0` = the old rule (enter on the cross, stop at the
 other side of the range).
+
+### Strategies 10-12: Groww ORB (paper only)
+
+From the Backtested by Groww video "Opening Range Breakout Strategy Backtested on Nifty" (ORB part 1: 1,668 NIFTY
+sessions, Jan 2020 - Sep 2026, spot points before costs). The range is the high / low of the first 5 / 30 / 60 minutes
+from 09:15. Signals are 1-minute closes (5-minute closes until live ticks arrive). The stop is the other side of the
+range and needs a 1-minute close past it. No target, no trailing: out at square-off. One trade a day each. Each is the
+filtered setup the video picked for its range length:
+
+| | Setup | Filter | Video result |
+|---|---|---|---|
+| S10 | 60-min breakout: first close past the range | range > 0.5 % of the open, entry before 12:00 | 648 trades, about 7,000 points |
+| S11 | 30-min retest: break, close back inside, close past the same side again | range <= 0.5 %, entry within 60 min of the first break | about 6,487 points |
+| S12 | 5-min reversal: break, back inside, close past the other side (trade that way) | entry before 12:00 | 599 trades, about 5,424 points |
+
+Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (NIFTY), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
+

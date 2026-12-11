@@ -229,7 +229,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
 - One open trade per symbol, with the same stop-loss, target and exits as the alerts. Skipped if there isn't enough cash.
 - **LTP** results use real option premiums (NIFTY, BANKNIFTY, FINNIFTY). **EST** results are spot points × 0.5 delta, without time
   decay or IV changes. Crude oil and SENSEX are always EST, so real results can be worse.
-- Includes charges (`PAPER_COST`) and slippage (`PAPER_SLIP`). If price jumps past the stop, the worse price is used.
+- Includes **Zerodha's option charges** on every trade (`PAPER_CHARGES=zerodha`, rates from zerodha.com/charges, Dec 2026: ₹20 an order, STT 0.15% of the sell premium, exchange 0.03553% NSE / 0.0325% BSE / 0.0418% MCX, SEBI, stamp 0.003% of the buy, 18% GST). EST trades guess the premium at `PAPER_EST_PREM_PCT` (0.6%) of spot for the charges. Earlier trades saved with the old flat cost are re-charged once. `PAPER_CHARGES=flat` = the old `PAPER_COST` a trade. Slippage: `PAPER_SLIP`. If price jumps past the stop, the worse price is used.
 - **Auto paper trading** (Paper panel): **Stop auto paper trades** keeps the BUY / EXIT alerts but opens no paper trade;
   **Start auto paper trades** turns it back on. The Paper panel also has the **Pause calls / Start calls** button.
 - **Stocks by hand:** open any NSE share in the Stocks tab, enter a quantity and press **Paper buy**. It fills at the latest Yahoo

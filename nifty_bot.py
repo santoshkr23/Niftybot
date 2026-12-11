@@ -110,7 +110,12 @@ CFG = {
     # To add more later, change BOTH the amount and the label (e.g. "50000 2026-12-20"), push, pull and restart.
     # A PAPER_TOPUP line in nifty-bot.env on the VPS overrides this.
     "PAPER_TOPUP": E("PAPER_TOPUP", "100000 2026-12-11").strip(),
-    "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs
+    "PAPER_COST": float(E("PAPER_COST", "60")),      # brokerage + taxes per trade (buy + sell), Rs, when PAPER_CHARGES=flat
+    # zerodha = Zerodha's option charges on every paper trade (zerodha.com/charges, Dec 2026): Rs 20 an order, STT 0.15 %
+    # of the sell premium, exchange 0.03553 % NSE / 0.0325 % BSE / 0.0418 % MCX (CTT 0.05 %), SEBI Rs 10 a crore,
+    # stamp 0.003 % of the buy, GST 18 % on brokerage + exchange + SEBI. flat = PAPER_COST a trade
+    "PAPER_CHARGES": E("PAPER_CHARGES", "zerodha").strip().lower(),
+    "PAPER_EST_PREM_PCT": float(E("PAPER_EST_PREM_PCT", "0.6")),   # premium guess (% of spot) for EST trades, for charges
     "PAPER_SLIP": float(E("PAPER_SLIP", "0.5")),     # slippage in premium points, on the buy and again on the sell
     "PAPER_LTP_SECONDS": 120,
     "PAPER_STOCK_COST_PCT": float(E("PAPER_STOCK_COST_PCT", "0.12")),   # stock charges, % of value, on buy and on sell                        # option price older than this is not used
@@ -1754,6 +1759,17 @@ OPTIONS = None             # stock option ideas, paper test (None = off)
 LIVE = None                # real orders through the broker (None = not set up)
 
 
+def zerodha_charges(buy, sell, sym=""):
+    """Zerodha option charges (zerodha.com/charges, Dec 2026) for one buy of `buy` Rs and one sell of `sell` Rs premium."""
+    mcx = sym in ("CRUDEOIL", "GOLD", "GOLDM", "SILVER", "NATURALGAS")
+    brokerage = 20.0 * (buy > 0) + 20.0 * (sell > 0)
+    stt = sell * (0.0005 if mcx else 0.0015)                  # CTT 0.05 % (MCX) / STT 0.15 % on the sell premium
+    exch = (buy + sell) * (0.000418 if mcx else 0.000325 if sym == "SENSEX" else 0.0003553)
+    sebi = (buy + sell) * 10 / 1e7
+    stamp = buy * 0.00003
+    return round(brokerage + stt + exch + sebi + stamp + 0.18 * (brokerage + exch + sebi), 2)
+
+
 class Paper:
     """Simulated account. Follows the bot's signals and never sends an order anywhere.
     LTP = real option premiums on both sides. EST = spot points x DELTA (ignores time decay and IV)."""
@@ -1778,6 +1794,7 @@ class Paper:
                     log.info("paper account reset (%s): old trades kept in %s, new balance ₹%,.0f", self.reset, old, self.capital)
                     self.save()
                 self.topup()
+                self.recharge()
             except (ValueError, KeyError, TypeError) as e:
                 bad = f"{path}.bad-{int(time.time())}"
                 os.replace(path, bad)                # keep the damaged file, never overwrite it
@@ -1796,6 +1813,26 @@ class Paper:
         label = parts[1].strip() if len(parts) > 1 else parts[0]
         if amt > 0 and label not in self.topups:
             self.add_money(amt, label)
+
+    def recharge(self):
+        """Once: closed trades saved with the old flat PAPER_COST get Zerodha's charges instead (P&L adjusted)."""
+        if CFG["PAPER_CHARGES"] != "zerodha":
+            return
+        n = 0
+        for x in self.trades:                        # never fails the load: an odd record is just skipped
+            try:
+                if x.get("open") is not False or x.get("void") or "charges" in x or \
+                        x.get("mode") not in ("LTP", "EST") or not x.get("qty"):
+                    continue
+                g = x["pnl"] + x.get("cost", 0)
+                ch = self.charges(x, g, x.get("prem_out"))
+                x["charges"], x["pnl"] = ch, g - ch
+                n += 1
+            except (KeyError, TypeError, ValueError) as e:
+                log.warning("paper: no Zerodha charges for one old trade (%s)", e)
+        if n:
+            log.info("paper: Zerodha charges applied to %d earlier trades", n)
+            self.save()
 
     def add_money(self, amt, label):
         """Add money to the paper account (PAPER_TOPUP or the dashboard). Trades are kept."""
@@ -1892,22 +1929,39 @@ class Paper:
     @staticmethod
     def value(x, spot, prem):
         """(P&L in Rs after costs, exit premium or None, LTP/EST)"""
+        g, out, mode = Paper.gross(x, spot, prem)
+        return g - Paper.charges(x, g, out), out, mode
+
+    @staticmethod
+    def gross(x, spot, prem):
+        """(P&L in Rs before charges, exit premium or None, LTP/EST)"""
         slip = CFG["PAPER_SLIP"]
         if x.get("short"):                           # option SOLD: profit when its premium falls
             if x["prem_in"] and prem:
                 out = prem + slip
-                return (x["prem_in"] - out) * x["qty"] - x["cost"], out, "LTP"
+                return (x["prem_in"] - out) * x["qty"], out, "LTP"
             pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
-            return (pts * x["delta"] - slip * (1 if x["prem_in"] else 2)) * x["qty"] - x["cost"], None, "EST"
+            return (pts * x["delta"] - slip * (1 if x["prem_in"] else 2)) * x["qty"], None, "EST"
         if x["prem_in"] and prem:
             out = max(0.0, prem - slip)
-            return (out - x["prem_in"]) * x["qty"] - x["cost"], out, "LTP"
+            return (out - x["prem_in"]) * x["qty"], out, "LTP"
         pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
         # a real entry premium already includes the buy slippage
         gross = (pts * x["delta"] - slip * (1 if x["prem_in"] else 2)) * x["qty"]
         if x["prem_in"]:
             gross = max(gross, -x["prem_in"] * x["qty"])       # an option buyer can't lose more than the premium
-        return gross - x["cost"], None, "EST"
+        return gross, None, "EST"
+
+    @staticmethod
+    def charges(x, gross, out=None):
+        """Rs of brokerage + taxes for one round trip (PAPER_CHARGES=zerodha), else the flat x["cost"]."""
+        if CFG["PAPER_CHARGES"] != "zerodha":
+            return x["cost"]
+        qty = x["qty"] or 0
+        p_in = x["prem_in"] or (x.get("spot_in") or 0) * CFG["PAPER_EST_PREM_PCT"] / 100
+        p_out = out if out is not None else max(0.0, p_in + (gross / qty if qty else 0) * (-1 if x.get("short") else 1))
+        sell, buy = (p_in * qty, p_out * qty) if x.get("short") else (p_out * qty, p_in * qty)
+        return zerodha_charges(buy, sell, (x.get("sym") or "").split("-")[0])
 
     def open(self, bot, tr):
         with self.lock:
@@ -1945,12 +1999,14 @@ class Paper:
             if not x:
                 return ""
             prem = self.ltp(bot, x["strike"], x.get("opt", x["side"]), x["expiry"]) if live else None
-            pnl, prem_out, mode = self.value(x, spot, prem)
+            g, prem_out, mode = self.gross(x, spot, prem)
+            ch = self.charges(x, g, prem_out)
+            pnl = g - ch
             pts = (spot - x["spot_in"]) * (1 if x["side"] == "CE" else -1)
             x.update(open=False, t_out=t.isoformat(), spot_out=spot, prem_out=prem_out, mode=mode, pts=pts,
-                     pnl=pnl, exit_why=why)
+                     pnl=pnl, exit_why=why, charges=ch)
             self.save()
-            return (f"📝 Paper: {'BOUGHT BACK' if x.get('short') else 'SOLD'} {x['strike']:.0f} {x.get('opt', x['side'])}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after costs)   "
+            return (f"📝 Paper: {'BOUGHT BACK' if x.get('short') else 'SOLD'} {x['strike']:.0f} {x.get('opt', x['side'])}   P&amp;L <b>₹{pnl:+,.0f}</b> ({mode}, after ₹{ch:,.0f} charges)   "
                     f"Balance ₹{self.capital + sum(y['pnl'] for y in self.closed()):,.0f}")
 
     def trail(self, sym, sl, lock):

@@ -1794,12 +1794,16 @@ class Paper:
             log.error("PAPER_TOPUP should be 'amount label', e.g. 100000 2026-12-11")
             return
         label = parts[1].strip() if len(parts) > 1 else parts[0]
-        if amt <= 0 or label in self.topups:
-            return
-        self.capital += amt
-        self.topups.append(label)
-        log.info("paper account: ₹%,.0f added (%s), balance ₹%,.0f", amt, label, self.capital)
-        self.save()
+        if amt > 0 and label not in self.topups:
+            self.add_money(amt, label)
+
+    def add_money(self, amt, label):
+        """Add money to the paper account (PAPER_TOPUP or the dashboard). Trades are kept."""
+        with self.lock:
+            self.capital += amt
+            self.topups.append(label)
+            log.info("paper account: ₹%,.0f added (%s), capital ₹%,.0f", amt, label, self.capital)
+            self.save()
 
     def save(self):
         if not self.path:
@@ -5386,6 +5390,21 @@ def start_web():
                 return jsonify({"error": msg}), 400
         n, rs = day_totals(now_ist().date())
         return jsonify({"limits": limits_view(), "today": {"losses": n, "pnl": rs}, "stop": day_stop(now_ist().date())})
+
+    @app.route("/api/paper/add", methods=["POST"])
+    def paper_add_api():
+        """Add money to the paper account from the dashboard (trades are kept)."""
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        amt = body.get("amount") if body else None
+        if not PAPER:
+            return jsonify({"error": "Paper trading is off"}), 400
+        if isinstance(amt, bool) or not isinstance(amt, (int, float)) or not 1000 <= amt <= 10_000_000:
+            return jsonify({"error": "Enter an amount from ₹1,000 to ₹1,00,00,000"}), 400
+        PAPER.add_money(float(amt), f"dashboard {now_ist():%Y-%m-%d %H:%M:%S}")
+        tg_text(f"💰 <b>₹{amt:,.0f} added to the paper account</b> from the dashboard. Trades are kept.")
+        return jsonify({"capital": PAPER.capital})
 
     @app.route("/api/paper/auto", methods=["POST"])
     def paper_auto_api():

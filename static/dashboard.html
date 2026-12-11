@@ -485,7 +485,10 @@ function renderPaper(p){
   const pz = last && last.paused;
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
-       `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>`;
+       `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>` +
+       `<div class="ctl"><label class="mu" style="align-self:center" for="addamt">Add money</label>` +
+       `<input id="addamt" type="number" inputmode="numeric" min="1000" max="10000000" step="1000" value="100000" style="width:9em;min-height:42px">` +
+       `<button class="btn" data-ctl="add">💰 Add to paper account</button><span class="mu" style="align-self:center">Capital ₹${f(p.capital, 0)} · trades are kept</span></div>`;
   const sw = (window.stNow && window.stNow.strategies) || {};
   const res = r => r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(r.win_pct, 0)}%</span>` : '<span class="mu">-</span>';
   h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Off = no new entries; open trades still exit.</span></h3>' +
@@ -506,7 +509,11 @@ function renderPaper(p){
   h += '<h3>Latest closed trades</h3>' + (p.recent.length ? '<div class="cards">' + p.recent.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
     `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>' : none);
-  if ($('paper')._h !== h) { $('paper')._h = h; $('paper').innerHTML = h; }     // don't redraw while reading / scrolling
+  if ($('paper')._h !== h) {                     // don't redraw while reading / scrolling
+    const box = $('addamt'), val = box && box.value, typing = box && document.activeElement === box;
+    $('paper')._h = h; $('paper').innerHTML = h;
+    if (box && $('addamt')) { $('addamt').value = val; if (typing) $('addamt').focus(); }
+  }
 }
 
 // keep the banner in the free space left of the table (never on top of it)
@@ -733,6 +740,16 @@ $('paper').addEventListener('click', async e => {
     return;
   }
   const c = e.target.closest('[data-ctl]');
+  if (c && c.dataset.ctl === 'add') {
+    const amount = Math.round(+($('addamt') || {}).value || 0);
+    if (!(amount >= 1000 && amount <= 10000000)) { alert('Enter an amount from ₹1,000 to ₹1,00,00,000'); return; }
+    if (!confirm(`Add ₹${amount.toLocaleString('en-IN')} to the paper account?\n\nAll trades are kept. Paper money only.`)) return;
+    c.disabled = true;
+    try { await post('/api/paper/add', {amount}); tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { c.disabled = false; }
+    return;
+  }
   if (c) {
     const pause = c.dataset.ctl === 'pause', on = pause ? !(last && last.paused) : !(last && last.paper && last.paper.auto);
     if (!confirm(pause ? (on ? 'Pause new BUY calls?\n\nOpen trades still get SL, target and exit alerts.' : 'Start new BUY calls again?')

@@ -1770,6 +1770,18 @@ def zerodha_charges(buy, sell, sym=""):
     return round(brokerage + stt + exch + sebi + stamp + 0.18 * (brokerage + exch + sebi), 2)
 
 
+# what decides how an open trade exits: saved with it, so a restart doesn't turn it into a normal trade
+RULE_KEYS = ("sl_only", "close_stop", "fib", "fib_k", "be", "fixed", "r0", "tgt", "lots", "book_at", "bar1", "short")
+
+
+def pack_rules(tr):
+    return {k: tr[k].isoformat() if isinstance(tr[k], dt.datetime) else tr[k] for k in RULE_KEYS if tr.get(k) is not None}
+
+
+def unpack_rules(r):
+    return {k: dt.datetime.fromisoformat(v) if k == "bar1" else v for k, v in (r or {}).items() if k in RULE_KEYS}
+
+
 class Paper:
     """Simulated account. Follows the bot's signals and never sends an order anywhere.
     LTP = real option premiums on both sides. EST = spot points x DELTA (ignores time decay and IV)."""
@@ -1986,7 +1998,7 @@ class Paper:
                 "expiry": bot.expiry if prem_in else None, "qty": qty, "delta": CFG["DELTA"] if short or not CFG["ITM_STEPS"] else CFG["ITM_DELTA"],
                 "cost": CFG["PAPER_COST"], "reserve": reserve, "t": tr["t"].isoformat(), "seen": tr["t"].isoformat(),
                 "spot_in": tr["entry"], "sl": tr["sl"], "tgt": tr["tgt"], "rs": tr["rs"], "why": tr["why"],
-                "prem_in": prem_in, "open": True, **({"short": True, "opt": opt} if short else {})})
+                "prem_in": prem_in, "open": True, "rules": pack_rules(tr), **({"short": True, "opt": opt} if short else {})})
             self.save()
             px = f"₹{prem_in:,.2f}" if prem_in else "no live premium, P&amp;L will be an estimate"
             if short:
@@ -2016,6 +2028,14 @@ class Paper:
                 x["sl"], x["lock"] = sl, lock
                 self.save()
 
+    def keep(self, sym, rules):
+        """Save the open trade's exit rules (see RULE_KEYS), only when they changed."""
+        with self.lock:
+            x = self.find(sym)
+            if x and x.get("rules") != rules:
+                x["rules"] = rules
+                self.save()
+
     def mark(self, sym, t):
         """Remember the last candle already checked, so a restart continues after it."""
         with self.lock:
@@ -2027,22 +2047,32 @@ class Paper:
     def restore(self, bot, now=None):
         """After a restart: take over the open trade and check the candles missed while the bot was off."""
         now = now or now_ist()
+        iso = now.date().isoformat()
         with self.lock:
+            for y in self.closed():                  # today's finished trades: the daily entry limits count them
+                if y["sym"] == bot.pkey and y["t"][:10] == iso and y.get("t_out"):
+                    bot.trades.append({"side": y["side"], "t": dt.datetime.fromisoformat(y["t"]), "entry": y["spot_in"],
+                                       "open": False, "sl": y["sl"], "tgt": y["tgt"], "why": y["why"], "rs": y["rs"],
+                                       "exit_px": y["spot_out"], "exit_t": dt.datetime.fromisoformat(y["t_out"]),
+                                       "exit_why": y["exit_why"], "pts": y["pts"]})
             x = self.find(bot.pkey)
             if x:
                 day = dt.datetime.fromisoformat(x["t"])
                 seen = dt.datetime.fromisoformat(x["seen"])
                 tr = {"side": x["side"], "t": day, "entry": x["spot_in"], "open": True, "sl": x["sl"],
                       "tgt": x["tgt"], "why": x["why"], "rs": x["rs"], "lock": x.get("lock")}
+                tr.update(unpack_rules(x["rules"]) if "rules" in x else bot.default_rules(tr))
                 bot.trades.append(tr)
                 bot.trade = tr
                 bot.status = f"{x['side']} running ({x['why']})"
                 same = [c for c in bot.cs if c["t"].date() == day.date() and c["t"] >= day]
                 for c in same:
-                    if c["t"] <= seen:
+                    if c["t"] <= seen and not (tr.get("close_stop") and c["t"] == day):
                         continue
                     if c["t"].time() >= bot.sess["sqoff"]:
                         tg_text(bot.close_trade(c["o"], "Square-off time", c["t"], live=False))
+                    elif tr.get("close_stop"):       # this stop needs a candle CLOSE past it
+                        bot.bar(dict(c, t=c["t"] + dt.timedelta(minutes=5)), live=False)
                     else:
                         bot.on_tick(c["l"], c["h"], c["t"], op=c["o"], live=False)
                     if not bot.trade:
@@ -2059,12 +2089,17 @@ class Paper:
                         log.warning("%s paper trade %s voided: no price data", bot.name, x["id"])
                 self.save()
             # daily loss limit and cool-down must survive a restart too
-            today = [y for y in self.closed() if y["sym"] == bot.name and y["pts"] < 0
-                     and y["t_out"][:10] == now.date().isoformat()]
-            if today:
-                bot.day, bot.losses = now.date(), len(today)
+            today = [y for y in self.closed() if y["sym"] == bot.pkey and y["pts"] < 0 and y["t_out"][:10] == iso]
+            rows = [y for y in bot.trades if y["t"].date() == now.date()]
+            if today or rows or (bot.cs and bot.cs[-1]["t"].date() == now.date()):
+                if bot.day != now.date():
+                    bot.day = now.date()
+                    if bot.cs and hasattr(bot, "new_day"):
+                        bot.new_day()
+                bot.losses = len(today)
                 for y in today:
                     bot.last_loss[y["side"]] = dt.datetime.fromisoformat(y["t_out"])
+                bot.day_state(rows)
 
     @staticmethod
     def stats(rows):
@@ -2896,7 +2931,47 @@ class Bot:
                 + (f"Locks about ₹{lock:,.0f} ({tr.get('lots', self.inst['lots'])} lot, estimate). " if lock >= 0 else "") +
                 (f"Target {tr['tgt']:,.2f} ({tr['tgt_why']})." if tr.get("tgt_why") else "Trade stays open; no fixed target."))
 
+    def keep_rules(self):
+        """Save the open trade's exit rules with the paper trade and the live position."""
+        tr = self.trade
+        if not tr or self.demo:
+            return
+        rules = pack_rules(tr)
+        if self.paper:
+            self.paper.keep(self.pkey, rules)
+        if LIVE and self.strat == 1:
+            LIVE.keep(self.name, tr["t"].isoformat(), tr["sl"], rules)
+
+    saved_rules = staticmethod(unpack_rules)
+
+    def default_rules(self, tr):
+        """Exit rules of an open trade saved by a version that didn't store them."""
+        if self.strat == 1 and CFG["S1_FIRST_ONLY"]:
+            d = 1 if tr["side"] == "CE" else -1
+            return {"sl_only": True, "fib": fib_levels(self.cs, tr["t"].date(), d, tr["entry"]) if CFG["S1_FIB_STEPS"] else []}
+        return {}
+
+    def day_state(self, rows):
+        """After a restart: today's state that only lived in memory (rows = today's trades of this strategy)."""
+        if self.strat != 1:
+            return
+        day = self.day
+        cs = [c for c in self.cs if c["t"].date() == day]
+        tried = self.__dict__.setdefault("dh_tried", set())
+        for side, f, d in (("CE", "h", 1), ("PE", "l", -1)):     # which side already had its first break
+            won = max((y["exit_t"] for y in rows if y["side"] == side and not y["open"] and y["pts"] >= 0), default=None)
+            best = None
+            for c in cs:
+                if best is not None and (c[f] - best) * d > 0 and c["t"].time() >= self.sess["entry_from"] and \
+                        (won is None or c["t"] > won):
+                    tried.add((day, side))
+                best = c[f] if best is None or (c[f] - best) * d > 0 else best
+
     def tick_exits(self, lo, hi=None, t=None, op=None, live=True):
+        self.check_exits(lo, hi, t, op, live)
+        self.keep_rules()
+
+    def check_exits(self, lo, hi=None, t=None, op=None, live=True):
         """SL / target check on every price (lo/hi = candle range in demo, op = its open for gaps)."""
         if t is None and not self.demo:
             t = now_ist()                              # real exit time, not the start of the 5-min candle
@@ -2978,9 +3053,11 @@ class Bot:
                 if c.get("src") != "mcx":
                     c["o"], c["h"], c["l"], c["c"] = k(c["o"]), k(c["h"]), k(c["l"]), k(c["c"])
             for tr in self.trades:
-                for f in ("entry", "sl", "tgt", "best", "exit_px"):
+                for f in ("entry", "sl", "tgt", "best", "exit_px", "r0", "book_at"):
                     if tr.get(f) is not None:
                         tr[f] = k(tr[f])
+                if tr.get("fib"):
+                    tr["fib"] = [k(v) for v in tr["fib"]]
             if self.paper:
                 with self.paper.lock:
                     x = self.paper.find(self.pkey)
@@ -3661,6 +3738,10 @@ class Strategy3(Strategy2):
         self.arm3 = None                               # confirmed 15-min signal candle waiting for its break
         self.sig3 = None                               # time of the last 15-min candle checked
 
+    def day_state(self, rows):
+        if rows and self.rng:
+            self.rng["used"] = True
+
     def step(self, notify=True, enter=True):
         if not self.cs:
             return
@@ -3965,6 +4046,10 @@ class Strategy6(PaperStrat):
     def new_day(self):
         self.orr, self.used = None, False
 
+    def day_state(self, rows):
+        if rows:
+            self.used = True                           # one trade a day, also after a restart
+
     def entry_from(self):                              # the repo enters right after the range, not at 10:00
         return (dt.datetime.combine(dt.date.today(), self.sess["open"]) + dt.timedelta(minutes=CFG["ORB_MIN"])).time()
 
@@ -4017,6 +4102,9 @@ class Strategy7(PaperStrat):
         days = sorted(closes)[-20:]
         if len(days) >= 20:
             self.lv = (max(closes[d] for d in days), min(closes[d] for d in days))
+
+    def day_state(self, rows):
+        self.done |= {1 if y["side"] == "CE" else -1 for y in rows}
 
     def signal(self):
         c = self.cs[-1]
@@ -4080,6 +4168,9 @@ class Strategy8(PaperStrat):
 
     def new_day(self):
         self.copied = set()
+
+    def day_state(self, rows):
+        self.copied = {y["t"] for y in self.base.trades}     # never copy an old Strategy 1 entry after a restart
 
     def step(self, notify=True, enter=True):
         self.sync(notify)
@@ -4176,6 +4267,11 @@ class Strategy9(PaperStrat):
     def new_day(self):
         self.done1, self.n_today, self.free_at = None, 0, None
 
+    def day_state(self, rows):
+        self.n_today = len(rows)
+        last = max((y["exit_t"] for y in rows if not y["open"]), default=None)
+        self.free_at = last and last + dt.timedelta(minutes=CFG["S9_COOL_MIN"])
+
     def signal(self):
         return None                                    # entries come from on_tick, once a minute
 
@@ -4226,6 +4322,7 @@ class Strategy9(PaperStrat):
             self.trade["bar1"] = m1[-1]["t"]              # the signal candle: profit levels come from candles after it
             if not CFG["S9_RR"]:                          # no fixed target: far away, the trailing stop exits
                 self.trade["tgt"] = px + d * 10 * abs(px - sl)
+            self.keep_rules()
 
     def close_trade(self, px, why, t=None, fill=None, live=True):
         msg = super().close_trade(px, why, t, fill, live)
@@ -4258,6 +4355,38 @@ class GrowwORB(PaperStrat):
 
     def new_day(self):
         self.orr, self.used, self.first, self.inside, self.done1 = None, False, None, False, None
+
+    can_enter = True
+
+    def step(self, notify=True, enter=True):
+        self.can_enter = enter                         # at startup the last candle is old: never enter on it
+        try:
+            super().step(notify, enter)
+        finally:
+            self.can_enter = True
+
+    def default_rules(self, tr):
+        d = 1 if tr["side"] == "CE" else -1
+        return {"sl_only": True, "close_stop": True, "fib": [], "tgt": tr["entry"] + d * 100 * abs(tr["entry"] - tr["sl"])}
+
+    def day_state(self, rows):
+        """After a restart: one trade a day still counts; else go through today's 5-min closes again without entering,
+        so a break / retest already seen (or missed while the bot was off) is known."""
+        self.new_day()
+        if rows:
+            self.used = True
+            return
+        for c in [x for x in self.cs if x["t"].date() == self.day]:
+            now = c["t"] + dt.timedelta(minutes=5)
+            if now <= self.range_end(self.day):
+                continue
+            r = self.get_range(self.day)
+            if not r:
+                return
+            if self.rule(1 if c["c"] > r["hi"] else -1 if c["c"] < r["lo"] else 0, r, now):
+                self.used = True
+            if self.used:
+                return
 
     def range_end(self, day):
         return dt.datetime.combine(day, self.sess["open"]) + dt.timedelta(minutes=self.OR_MIN)
@@ -4297,17 +4426,17 @@ class GrowwORB(PaperStrat):
         self.done1 = m1[-1]["t"]
         self.bar(dict(m1[-1], t=m1[-1]["t"] + dt.timedelta(minutes=1)), notify=True)
 
-    def bar(self, c, notify=True):
+    def bar(self, c, notify=True, live=True):
         """One finished candle; c["t"] = its END time (the entry / exit time)."""
         tr, cl, now = self.trade, c["c"], c["t"]
         if tr:
             d = 1 if tr["side"] == "CE" else -1
             if (cl - tr["sl"]) * d < 0:
                 self.out(self.close_trade(cl, f"Stoploss: candle closed {'below the range low' if d == 1 else 'above the range high'}"
-                                          f" {tr['sl']:,.2f}", now), notify)
+                                          f" {tr['sl']:,.2f}", now, live=live), notify)
             return
         day = now.date()
-        if getattr(self, "used", True) or now <= self.range_end(day):
+        if not self.can_enter or getattr(self, "used", True) or now <= self.range_end(day):
             return
         r = self.get_range(day)
         if not r:
@@ -4321,6 +4450,7 @@ class GrowwORB(PaperStrat):
             self.try_enter((d, r["lo"] if d == 1 else r["hi"], why, cl, now), notify)
             if self.trade and self.trade["t"] == now:
                 self.trade.update(sl_only=True, close_stop=True, fib=[], tgt=cl + d * 100 * abs(cl - self.trade["sl"]))
+                self.keep_rules()
 
     def rule(self, side, r, now):
         return None

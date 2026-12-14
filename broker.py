@@ -566,9 +566,20 @@ class LiveDesk:
                 t = dt.datetime.fromisoformat(p["bot_t"])
                 tr = {"side": p["side"], "t": t, "entry": p["spot"], "open": True, "sl": p["sl"], "tgt": p["tgt"],
                       "why": p["why"], "rs": 0}
+                tr.update(b.saved_rules(p["rules"]) if p.get("rules") else b.default_rules(tr))
                 b.trades.append(tr)
                 b.trade = tr
             self.note(f"🔴 LIVE position restored after a restart: {p['qty']} × {p['inst']['label']}. The bot manages its exit again.")
+
+    def keep(self, sym, bot_t, sl, rules):
+        """The bot moved its stop or changed an exit rule: remember it, for a restart."""
+        with self.lock:
+            ch = False
+            for p in self.open_positions(sym):
+                if p["bot_t"] == bot_t and (p["sl"] != sl or p.get("rules") != rules):
+                    p["sl"], p["rules"], ch = sl, rules, True
+            if ch:
+                self.save()
 
     def forget(self, pid):
         """Stop tracking a position the user closed in the broker app."""

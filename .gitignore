@@ -7,6 +7,7 @@ paper_auto.json*
 pause.json*
 live.json*
 kite_token.json*
+dhan_token.json*
 instruments_*.json*
 stock_scan.json*
 stock_options.json*

@@ -115,6 +115,11 @@ button.card:hover{border-color:#2962ff}
 #sdlg img{display:block;width:100%;height:auto;margin-top:10px;border-radius:6px}
 #sdlg p{margin:8px 0;overflow-wrap:anywhere}
 #live{padding:12px;border-top:1px solid var(--line)}
+#live h3{margin:16px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
+#live .stt .btn{min-height:36px;min-width:92px;font-weight:700;background:#1c2130}
+#live .stt tr.dim td:first-child{opacity:1}
+#live .stt td:nth-child(2){white-space:normal;min-width:150px}
+#live .stt .btn.real{background:#d32f2f;color:#fff}
 #live .lv{border:2px solid #d32f2f;border-radius:10px;padding:10px 12px;background:rgba(211,47,47,.06)}
 #live h2{margin:0 0 4px;font-size:16px;color:#ff8a80}
 #live .ctl .btn.danger{background:#b71c1c;color:#fff}
@@ -159,7 +164,7 @@ button.card:hover{border-color:#2962ff}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
   #wrap>*,#paper,#ptr,#stocks,#live,#ipo,#limits{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #ptr,body[data-tab=paper] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #ptr,body[data-tab=live] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -226,7 +231,8 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   #nav button[data-tab=info],#nav button[data-tab=scan]{display:none}
   #bPaper,#bStocks,#bIpo,.menu{display:none}
   body:not([data-tab=chart]) :is(#wrap,#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none!important}
-  body:not([data-tab=paper]) :is(#paper,#ptr,#live,#limits){display:none!important}
+  body:not([data-tab=paper]) :is(#paper,#ptr,#limits){display:none!important}
+  body:not([data-tab=live]) #live{display:none!important}
   body:not([data-tab=stocks]) #stocks{display:none!important}
   body:not([data-tab=ipo]) #ipo{display:none!important}
   #cbox{height:calc(100vh - 196px)}
@@ -250,7 +256,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   <div class="grp" id="gBuy"><button class="btn bce" data-buy="CE" title="Paper trade: buy the ATM call now">Buy CE</button><button class="btn bpe" data-buy="PE" title="Paper trade: buy the ATM put now">Buy PE</button></div>
   <span class="sp"></span><button class="btn" id="bPause" hidden></button><span class="mu" id="upd"></span><a href="/logout">Logout</a>
 </header>
-<nav id="nav"><button data-tab="chart">📈 Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">💼 Intraday</button><button data-tab="stocks">🏦 Long term</button><button data-tab="ipo">🚀 IPO</button></nav>
+<nav id="nav"><button data-tab="chart">📈 Chart</button><button data-tab="info">Details</button><button data-tab="scan">Scanner</button><button data-tab="paper">💼 Intraday</button><button data-tab="live">🔴 Live</button><button data-tab="stocks">🏦 Long term</button><button data-tab="ipo">🚀 IPO</button></nav>
 <div id="layers"></div>
 <div id="wrap">
   <div id="banner" class="st0"><div class="b-msg" id="bm">Loading…</div><div class="b-why" id="bw"></div><div class="b-mkt" id="bk"></div><div class="b-four" id="bf"></div></div>
@@ -287,7 +293,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   <p class="mu" id="ltnote">Ideas to research, not advice. Check results, debt and valuation before investing.</p>
 </section>
 <section id="ipo"><div class="p-head"><b>IPOs</b><span class="mu" id="iinfo">Loading…</span></div><div id="ires" aria-live="polite"></div></section>
-<div id="live"></div>
+<div id="live"><p class="mu">Loading live trading…</p></div>
 <div id="paper"></div>
 <section id="ptr">
   <div class="p-head"><b>Trades by date</b><span class="mu">Paper trades, all strategies</span></div>
@@ -312,7 +318,7 @@ const lay = Object.assign({vwap:1, ema:1, bb:1, pd:1, st:0, zones:1, psy:1, tl:1
 const ui = Object.assign({ban:1, info:1, scan:1, stocks:1, paper:1, ipo:1}, store.get('ui', {}));
 const phoneMQ = matchMedia('(max-width:900px),(max-height:500px)'), isPhone = () => phoneMQ.matches;   // same rule as the CSS
 let tab = (location.hash || '').slice(1) || store.get('tab', 'chart');
-if (!['chart', 'info', 'scan', 'stocks', 'paper', 'ipo'].includes(tab)) tab = 'chart';
+if (!['chart', 'info', 'scan', 'stocks', 'paper', 'live', 'ipo'].includes(tab)) tab = 'chart';
 
 const base = {layout:{background:{color:'#0f1218'}, textColor:'#c9ced8', fontSize:11},
   grid:{vertLines:{color:'#1a1f2a'}, horzLines:{color:'#1a1f2a'}}, autoSize:true,
@@ -377,6 +383,7 @@ document.querySelectorAll('#nav button').forEach(b => b.onclick = () => {
   tab = b.dataset.tab; store.set('tab', tab); history.replaceState(null, '', '#' + tab); $('layers').style.display = 'none'; applyLayers(); window.scrollTo(0, 0);
   if (tab === 'chart') setTimeout(() => { fitWhenReady(); }, 50);
   if (tab === 'paper') loadLimits();
+  if (tab === 'live') loadLive(true);
 });
 phoneMQ.addEventListener('change', () => { applyLayers(); if (last) renderPanels(last); });
 $('bFit').onclick = () => showLatest();
@@ -503,11 +510,12 @@ function renderPaper(p){
        `<button class="btn" data-ctl="add">💰 Add to paper account</button><span class="mu" style="align-self:center">Capital ₹${f(p.capital, 0)} · trades are kept</span></div>`;
   const sw = (window.stNow && window.stNow.strategies) || {};
   const res = r => r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(r.win_pct, 0)}%</span>` : '<span class="mu">-</span>';
-  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Off = no new entries; open trades still exit.</span></h3>' +
-    '<div class="tw"><table class="stt"><tr><th>Strategy</th><th>Today</th><th>All paper trades</th><th></th></tr>' +
-    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
+  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Off = no new entries; open trades still exit. Real money is on the 🔴 Live page.</span></h3>' +
+    `<div class="tw"><table class="stt"><tr><th>Strategy</th><th>Today</th><th>All paper trades</th><th>Paper &amp; alerts</th></tr>` +
+    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)} ${(sw.live || []).includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
       (x.ready ? `<button class="btn ${x.on ? 'on' : 'off'}" data-strat="${x.n}" title="${x.on ? 'Click to stop new entries from this strategy' : 'Click to start it again'}">${x.on ? 'ON' : 'OFF'}</button>`
-               : `<button class="btn" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</td></tr>').join('') +
+               : `<button class="btn" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</td>' +
+      '</tr>').join('') +
     '</table></div>' + (sw.s2_skip && sw.s2_skip.length ? `<p class="mu">S2 skips ${esc(sw.s2_skip.join(', '))}.</p>` : '');
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
@@ -648,7 +656,7 @@ $('bPause').onclick = async () => {
 // ---- LIVE trading (real money)
 let lvAt = 0, lvHtml = '';
 async function loadLive(force){
-  if (!(isPhone() ? tab === 'paper' : ui.paper) || (!force && Date.now() - lvAt < 5e3)) return;
+  if (tab !== 'live' || (!force && Date.now() - lvAt < 5e3)) return;
   lvAt = Date.now();
   let d;
   try { d = await getJSON('/api/live'); } catch (e) { return; }
@@ -659,29 +667,54 @@ async function loadLive(force){
   } else {
     h += `<div>${esc(d.broker)}: <b class="${d.status.startsWith('connected') ? 'up' : 'dn'}">${esc(d.status)}</b></div>`;
     if (d.login && !d.kite_ok) h += `<p><a class="btn" style="background:#2962ff;color:#fff;display:inline-block" href="/kite/login">Log in to Zerodha for today</a></p>`;
+    if (d.token_until) h += `<p class="mu">Token works until ${esc(d.token_until.slice(5, 16).replace('T', ' '))}. The bot renews it.</p>`;
     h += `<div class="ctl"><button class="btn ${d.on ? 'off' : 'on'}" data-live="on">${d.on ? '⏸ Turn LIVE off' : '▶ Turn LIVE on'}</button>` +
          `<button class="btn ${d.auto ? 'off' : 'on'}" data-live="auto" ${d.on ? '' : 'disabled'}>${d.auto ? '⏸ Auto live off' : '▶ Auto live on'}</button>` +
          `<button class="btn danger" data-live="exitall">EXIT ALL LIVE</button></div>`;
     h += `<p>Live is <b class="${d.on ? 'dn' : 'mu'}">${d.on ? (d.auto ? 'ON, AUTO: BUY calls place real orders' : 'ON, MANUAL: you confirm each order') : 'OFF'}</b>` +
-         ` · today ${d.today.trades} trades, <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b>${d.mcx ? '' : ' · crude: paper only'}</p>`;
+         ` · ${d.strats.length ? d.strats.map(n => 'S' + n).join(', ') : 'no strategy switched on'}</p>`;
     if (d.pending) {
       const left = Math.max(0, Math.round((new Date(d.pending.until) - new Date()) / 1000));
-      h += `<div class="pend"><b>${esc(d.pending.sym)} BUY ${esc(d.pending.side)}</b> · ${esc(d.pending.why)} · spot SL ${m(d.pending.sl)} · target ${m(d.pending.tgt)}` +
+      h += `<div class="pend"><b>S${esc(d.pending.strat || 1)} · ${esc(d.pending.sym)} BUY ${esc(d.pending.side)}</b> · ${esc(d.pending.why)} · spot SL ${m(d.pending.sl)} · target ${m(d.pending.tgt)}` +
            `<div class="act"><button class="btn" data-live="place">Place LIVE order (${left}s)</button></div></div>`;
     }
+    const R = d.results || {}, all = Object.values(R), sum = k => all.reduce((a, r) => a + r[k], 0), N = sum('n');
+    h += '<div class="tiles">' + tile(`Today (${d.today.trades})`, rs(d.today.pnl), pc(d.today.pnl)) + tile(`All real trades (${N})`, rs(sum('pnl')), pc(sum('pnl'))) +
+      tile('Win rate', N ? f(100 * sum('wins') / N, 0) + '%' : '-') + tile('Open now', d.open.length) + '</div>';
+    h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
+      '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
+        const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
+        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : '';
+        return `<tr class="${can && on && !why ? '' : 'dim'}"><td>${can ? `<button class="btn ${on ? 'real' : ''}" aria-pressed="${on}" data-lstrat="${x.n}">${on ? 'ON' : 'OFF'}</button>` : '<span class="mu">-</span>'}</td>` +
+          `<td><b>${esc(x.short)}</b> ${esc(x.name)}${why ? `<br><span class="${on ? 'or' : 'mu'}">${why}</span>` : ''}</td>` +
+          `<td>${r && r.today_n ? `<b class="${pc(r.today_pnl)}">${rs(r.today_pnl)}</b> <span class="mu">${r.today_n}</span>` : '<span class="mu">-</span>'}</td>` +
+          `<td>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(100 * r.wins / r.n, 0)}%</span>` : '<span class="mu">-</span>'}</td></tr>`;
+      }).join('') + '</table></div><h3>Open real trades</h3>';
     h += d.open.length ? '<div class="cards" style="margin-top:8px">' + d.open.map(p =>
-      `<div class="card"><div class="r"><b>${esc(p.qty)} × ${esc(p.inst.label)}</b><b>bought ${m(p.avg_in)}</b></div>` +
-      `<div>Spot SL ${m(p.sl)} · target ${m(p.tgt)} · ${esc(p.t.slice(11, 16))}${p.sold_part ? ' · ⚠️ part sold, rest NOT filled' : ''}</div>` +
+      `<div class="card"><div class="r"><b>S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}</b><b>${p.status === 'entering' ? 'checking the buy…' : 'bought ' + m(p.avg_in)}</b></div>` +
+      `<div>Spot SL ${m(p.sl)} · target ${m(p.tgt)} · ${esc(p.t.slice(11, 16))}${p.sl_tag && p.sl_trig ? ' · backup stop at the broker ' + m(p.sl_trig) : ''}${p.sold_part ? ' · ⚠️ part sold' : ''}${p.want_exit ? ' · <b class="or">selling, the bot keeps trying</b>' : ''}</div>` +
       `<div class="act" style="gap:8px"><button class="btn gray" data-live="forget" data-id="${esc(p.id)}">Closed in app</button>` +
       `<button class="btn" data-live="exit" data-id="${esc(p.id)}">Exit now</button></div></div>`).join('') + '</div>' : '<p class="mu">No open live positions.</p>';
-    h += d.closed.map(p => `<p>${esc(p.qty)} × ${esc(p.inst.label)}: <b class="${pc(p.pnl)}">${rs(p.pnl)}</b> <span class="mu">${esc(p.exit_why || '')}</span></p>`).join('');
-    h += d.log.map(x => `<div class="logl">${esc(x.t.slice(11, 16))} ${esc(x.text.replace(/<[^>]+>/g, ''))}</div>`).join('');
-    h += '<p class="mu">Orders are LIMIT orders a little past the latest price. The bot exits by sending a sell order: if the bot or server is down, positions are NOT protected. Keep your broker app open. Not advice.</p></div>';
+    h += '<h3>Last real trades</h3>' + (d.closed.length ? '' : '<p class="mu">None yet</p>');
+    h += d.closed.map(p => `<p>${esc(p.t.slice(5, 16).replace('T', ' '))} · S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}: <b class="${pc(p.pnl)}">${rs(p.pnl)}</b> <span class="mu">${esc(p.exit_why || '')}</span></p>`).join('');
+    h += '<h3>Log</h3>' + d.log.map(x => `<div class="logl">${esc(x.t.slice(11, 16))} ${esc(x.text.replace(/<[^>]+>/g, ''))}</div>`).join('');
+    h += '<p class="mu">Orders are LIMIT orders a little past the latest price. The bot keeps trying until a position is sold. A backup stop-loss waits at the broker in case the bot goes down, but a fast market can jump past it. Sell from here, not in the broker app. Keep that app open anyway. Not advice.</p></div>';
   }
   if (h !== lvHtml) { lvHtml = h; $('live').innerHTML = h; }
 }
 setInterval(loadLive, 2000);
 $('live').addEventListener('click', async e => {
+  const lb = e.target.closest('[data-lstrat]');
+  if (lb) {
+    const n = +lb.dataset.lstrat, on = lb.getAttribute('aria-pressed') !== 'true';
+    if (on ? prompt(`REAL MONEY. Let S${n} place real orders when live trading is on?\n\nType LIVE to confirm:`) !== 'LIVE'
+           : !confirm(`Stop real money for S${n}?\n\nIts paper trades go on. If it has a real trade open, the bot still sells it.`)) return;
+    lb.disabled = true;
+    try { await post('/api/live/strat', {n, on, confirm: on ? 'LIVE' : ''}); tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { lb.disabled = false; loadLive(true); }
+    return;
+  }
   const b = e.target.closest('[data-live]');
   if (!b || b.disabled) return;
   const a = b.dataset.live, cur = (lvHtml.match(/Live is <b[^>]*>([^<]*)</) || [])[1] || '';

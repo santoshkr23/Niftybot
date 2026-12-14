@@ -158,6 +158,7 @@ CFG = {
     "LIVE_MAX_LOSS_DAY": float(E("LIVE_MAX_LOSS_DAY", "5000")),
     "LIVE_MAX_ORDER_RS": float(E("LIVE_MAX_ORDER_RS", "50000")),
     "LIVE_CONFIRM_SECONDS": int(E("LIVE_CONFIRM_SECONDS", "120")),
+    "LIVE_BACKUP_SL": E("LIVE_BACKUP_SL", "1") == "1",      # a stop-loss order also waits at the broker
     "LIVE_MCX": E("LIVE_MCX", "0") == "1",
     # crude chart from your broker's MCX futures price (1) or the WTI x USD/INR estimate (0)
     "MCX_FROM_BROKER": E("MCX_FROM_BROKER", "0") == "1",
@@ -2462,8 +2463,8 @@ class Bot:
         self.status = {"Stoploss hit": f"{tr['side']} STOPLOSS HIT", "Target hit": f"{tr['side']} TARGET HIT",
                        "Square-off time": f"{tr['side']} closed at square-off"}.get(why, f"{tr['side']} EXIT - {why}")
         icon = "✅" if pts >= 0 else "❌"
-        if LIVE and not self.demo and self.strat == 1:     # Strategy 2 is paper only
-            LIVE.on_exit(self.name, why)
+        if LIVE and not self.demo:                         # sells only what this strategy bought
+            LIVE.on_exit(self.pkey, why)
         # an old candle must not be priced with today's option premium
         live = live and tr["exit_t"].date() == now_ist().date()
         note = self.paper.close(self, px if fill is None else fill, why, tr["exit_t"], live) if self.paper else ""
@@ -2956,8 +2957,8 @@ class Bot:
         rules = pack_rules(tr)
         if self.paper:
             self.paper.keep(self.pkey, rules)
-        if LIVE and self.strat == 1:
-            LIVE.keep(self.name, tr["t"].isoformat(), tr["sl"], rules)
+        if LIVE:
+            LIVE.keep(self.pkey, tr["t"].isoformat(), tr["sl"], rules)
 
     saved_rules = staticmethod(unpack_rules)
 
@@ -3704,6 +3705,7 @@ class Strategy2(Bot):
                       "why": x["why"], "rs": risk * CFG["DELTA"] * self.inst["lot"] * self.inst["lots"], "r0": risk}
         self.trades.append(self.trade)
         self.signal_now = side
+        self.live_signal()
         note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
         step, tr = self.inst["step"], self.trade
         atm = round(px / step) * step
@@ -3716,6 +3718,12 @@ class Strategy2(Bot):
             f"Approx. loss if SL hits ({self.inst['lots']} lot x {self.inst['lot']}): ₹{tr['rs']:,.0f}   ATR(15m) {x['atr']:.1f}",
             chk, "<i>Paper test strategy. Not advice.</i>"] + ([note] if note else []))
         self.out(msg, True)
+
+    def live_signal(self):
+        """Offer a fresh trade to live trading (it takes only the strategies switched on for real money)."""
+        tr = self.trade
+        if LIVE and not self.demo and not tr.get("short") and abs(now_ist() - tr["t"]) < dt.timedelta(minutes=7):
+            LIVE.on_signal(self, tr)
 
     def chain_check(self, side, px):
         """ATM option IV and bid-ask spread from NSE's option chain, when there's a fresh one."""
@@ -3994,6 +4002,8 @@ class PaperStrat(Strategy2):
             side = "SELL " + ("PE" if d == 1 else "CE")
         self.trades.append(self.trade)
         self.last = f"{side} at {px:,.0f} ({t:%d %b %H:%M})"
+        if notify or self.strat == 9:                      # S9_ALERTS=0 hides its messages, not its trades
+            self.live_signal()
         note = self.paper.open(self, self.trade) if self.paper and paper_auto() else ""
         tr = self.trade
         msg = "\n".join([
@@ -5465,7 +5475,8 @@ def start_web():
         d["paused"] = paused()
         d["strategies"] = {"1": strat_on(1), "2": strat_on(2), "3": strat_on(3), "s3_ready": bool(CFG["STRATEGY3"]),
                            "s2_ready": bool(CFG["STRATEGY2"]),
-                           "s2_skip": sorted(CFG["S2_SKIP"]), "list": strat_list(d["paper"])}
+                           "s2_skip": sorted(CFG["S2_SKIP"]), "list": strat_list(d["paper"]),
+                           "live": LIVE.strats() if LIVE and LIVE.broker else None}
         return send(d)
 
     @app.route("/api/full")
@@ -5503,7 +5514,9 @@ def start_web():
     def live_api():
         if not ok():
             return jsonify({"error": "login"}), 401
-        return send(LIVE.view() if LIVE else {"broker": None})
+        d = LIVE.view() if LIVE else {"broker": None}
+        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"]} for x in strat_list()]
+        return send(d)
 
     def live_do(fn):
         if not ok():
@@ -5528,9 +5541,20 @@ def start_web():
             LIVE.set(on=on, auto=auto)
         return live_do(go)
 
+    @app.route("/api/live/strat", methods=["POST"])
+    def live_strat():
+        def go(b):
+            n, on = b.get("n"), b.get("on")
+            if isinstance(n, bool) or not isinstance(n, int) or not isinstance(on, bool):
+                raise broker.BrokerError("bad request")
+            if on and b.get("confirm") != "LIVE":
+                raise broker.BrokerError("Not confirmed")
+            LIVE.set_strat(n, on)
+        return live_do(go)
+
     @app.route("/api/live/place", methods=["POST"])
     def live_place():
-        return live_do(lambda b: LIVE.place_pending(BOTS.get))
+        return live_do(lambda b: LIVE.place_pending(bot_by_pkey))
 
     @app.route("/api/live/exit", methods=["POST"])
     def live_exit():
@@ -5901,7 +5925,8 @@ if __name__ == "__main__":
         if CFG["LIVE_BROKER"]:
             LIVE = broker.LiveDesk(CFG, CFG["DATA_DIR"], tg_text)
             if LIVE.state["on"]:
-                tg_text(f"🔴 Bot started with LIVE TRADING ON ({'auto' if LIVE.state['auto'] else 'manual'}) via {LIVE.broker.name}")
+                tg_text(f"🔴 Bot started with LIVE TRADING ON ({'auto' if LIVE.state['auto'] else 'manual'}) via {LIVE.broker.name}. "
+                        f"Real money strategies: {', '.join(f'S{n}' for n in LIVE.strats()) or 'none'}")
         if CFG["OPT_SCAN"]:
             OPTIONS = make_options()
             OPTIONS.nse = NSE()

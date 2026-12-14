@@ -211,14 +211,24 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
    `KITE_API_SECRET`) in `nifty-bot.env` and restart. Zerodha: set the app's redirect URL to `http://YOUR_SERVER:8080/kite/callback`
    and press **Log in to Zerodha** in the dashboard every morning (the login ends at about 06:00).
 2. Many brokers now only accept API orders from a **registered static IP**: register your VPS's IP with the broker.
-3. In the dashboard's **Paper** tab, **Turn LIVE on** (you type `LIVE`). Each BUY call then shows **Place LIVE order** for
+   Dhan also needs the **Data APIs** subscription (the bot reads the option price before each order). Its token lasts 24 hours: the bot
+   renews it by itself while it runs (kept in `dhan_token.json`), takes no new live trade with a token that ends before 15:30, and tells
+   you on Telegram when you must create a new one.
+3. Open the dashboard's **🔴 Live** page. **Which strategies use real money:** S2 and S6 at first; switch each one ON or OFF there (you type `LIVE`).
+   S3 (crude, gold) and S8 (sells options) are always paper only. One live position per index at a time: if S2 holds NIFTY, an S6 NIFTY signal
+   is skipped. A strategy switched off on the Intraday page gives no signals, so it doesn't trade live either.
+   **Turn LIVE on** (you type `LIVE`). Each BUY call then shows **Place LIVE order** for
    `LIVE_CONFIRM_SECONDS`. **Auto live on** (you type `AUTO`) places every BUY call by itself.
 4. Orders: index options only (NIFTY, BANKNIFTY, FINNIFTY, SENSEX), nearest expiry (the next one after 13:00 on expiry day),
    strike nearest the price, `LIVE_LOTS` lots, intraday product, LIMIT price `LIVE_SLIP_PCT`% past the latest price. Not filled
    in `LIVE_FILL_SECONDS` = cancelled. MCX crude stays paper-only until `LIVE_MCX=1` (check its lot rules with your broker first).
 5. Exits: whenever the bot exits (SL, target, trailing stop, bias flip, square-off, **Sell now**), it sells the live position too,
-   with up to `LIVE_EXIT_TRIES` tries. If it can't, Telegram says **LIVE EXIT NOT FILLED**: exit in your broker app.
-   **The broker holds no stop-loss order. If the bot, the server or the internet is down, your position is not protected.**
+   with up to `LIVE_EXIT_TRIES` tries, then again every few seconds until it is sold or the market closes (also after a restart). Telegram
+   says **LIVE EXIT NOT FILLED** meanwhile: check your broker app. If a reply from the broker gets lost, the bot looks the order up and
+   checks what you really hold, so it never sells twice.
+   **Backup stop-loss** (`LIVE_BACKUP_SL=1`): after each buy a stop-loss order waits at the broker, further away than the bot's own stop, in case
+   the bot or the server goes down. The bot cancels it before it sells. It is a limit order: in a very fast fall it may not fill.
+   Sell from the dashboard, not in the broker app. If you did sell there, the bot notices, cancels the backup stop and stops tracking.
 6. Limits: `LIVE_MAX_TRADES_DAY`, `LIVE_MAX_LOSS_DAY`, `LIVE_MAX_ORDER_RS`, one position per index, nothing while calls are paused.
    Expiry-day alerts and stock option ideas never trade live.
 7. Kill switches: **EXIT ALL LIVE** and **Turn LIVE off** in the dashboard, `/exitall` and `/liveoff` in your private Telegram chat.

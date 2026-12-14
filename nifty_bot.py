@@ -2143,6 +2143,23 @@ class Paper:
                                      for v in sorted({y["strategy"] for y in rows if y["t_out"][:10] == day})],
                 "recent": sorted(rows, key=lambda y: y["t_out"], reverse=True)[:last]}
 
+    def between(self, d1=None, d2=None, last=15):
+        """Paper trades from day d1 to day d2 (ISO dates) for the dashboard's date filter, newest first; no dates =
+        the latest ones. A closed trade counts on the day it closed (like "Today"), an open one on the day it opened."""
+        v = self.view(None)
+        rows, opens = v["recent"], v["open"]
+        days = sorted({y["t_out"][:10] for y in rows} | {x["t"][:10] for x in opens})
+        out = {"first": days[0] if days else None, "prev": None}
+        if d1:
+            out["prev"] = max((z for z in days if z < d1), default=None)     # nearest earlier day with trades
+            rows = [y for y in rows if d1 <= y["t_out"][:10] <= d2]
+            opens = [x for x in opens if d1 <= x["t"][:10] <= d2]
+        else:
+            rows = rows[:last]
+        names = sorted({y["strategy"] for y in rows}, key=lambda z: strat_num(z) or 99)
+        return dict(out, stats=self.stats(rows), rows=rows, open=opens,
+                    strategies=[dict(self.stats([y for y in rows if y["strategy"] == z]), name=z) for z in names])
+
     def message(self):
         v = self.view(5)
         a, d = v["all"], v["today"]
@@ -5576,6 +5593,22 @@ def start_web():
                 return jsonify({"error": msg}), 400
         n, rs = day_totals(now_ist().date())
         return jsonify({"limits": limits_view(), "today": {"losses": n, "pnl": rs}, "stop": day_stop(now_ist().date())})
+
+    @app.route("/api/paper/trades")
+    def paper_trades_api():
+        """Paper trades of some days (?from=2026-12-14&to=2026-12-15), or the latest ones without dates."""
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        if not PAPER:
+            return jsonify({"error": "Paper trading is off"}), 400
+        d1, d2 = request.args.get("from") or None, request.args.get("to") or None
+        try:
+            d1, d2 = (dt.datetime.strptime(z, "%Y-%m-%d").date().isoformat() if z else None for z in (d1 or d2, d2 or d1))
+        except ValueError:
+            return jsonify({"error": "Use dates like 2026-12-14"}), 400
+        if d1 and d1 > d2:
+            d1, d2 = d2, d1
+        return send(PAPER.between(d1, d2))
 
     @app.route("/api/paper/add", methods=["POST"])
     def paper_add_api():

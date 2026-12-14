@@ -66,6 +66,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 .tile b{font-size:17px;font-variant-numeric:tabular-nums}
 .card .r{display:flex;justify-content:space-between;gap:10px}
 .card .r b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.card .r b:first-child{white-space:normal;min-width:0;overflow-wrap:anywhere}
 .card .r+.r,.card .r+div{margin-top:3px;color:var(--mu);font-size:12px}
 .card div{overflow-wrap:anywhere}
 .tag{font-size:10px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--mu);font-weight:400}
@@ -156,9 +157,9 @@ button.card:hover{border-color:#2962ff}
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper,#stocks,#live,#ipo,#limits{display:none}
+  #wrap>*,#paper,#ptr,#stocks,#live,#ipo,#limits{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #ptr,body[data-tab=paper] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -195,10 +196,15 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 .tile,.card{background:var(--glass);border:1px solid #262d3d;border-radius:12px;backdrop-filter:blur(6px);transition:transform .15s,border-color .15s,box-shadow .15s}
 .card:hover,.tile:hover{transform:translateY(-2px);border-color:#34405a;box-shadow:0 8px 24px rgba(0,0,0,.3)}
 .tile b{font-size:19px}
-#paper,#stocks,#ipo,#live,#limits{max-width:1280px;margin:0 auto}
-#wrap,#paper,#stocks,#ipo,#live,#limits{animation:fade .25s ease}
+#paper,#ptr,#stocks,#ipo,#live,#limits{max-width:1280px;margin:0 auto}
+#wrap,#paper,#ptr,#stocks,#ipo,#live,#limits{animation:fade .25s ease}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-#limits{padding:12px}
+#limits,#ptr{padding:12px}
+#ptr h3{margin:14px 0 6px;font-size:13px;font-weight:600;color:var(--mu)}
+#ptr label{display:flex;align-items:center;gap:6px;color:var(--mu);font-size:12px}
+#ptr input{min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif;color-scheme:dark}
+#ptr .ctl .btn.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}
+#ptr :is(button,input):focus-visible{outline:2px solid #82b1ff;outline-offset:1px}
 #limits .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
 #limits label{display:block;color:var(--mu);font-size:12px}
 #limits input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
@@ -220,7 +226,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   #nav button[data-tab=info],#nav button[data-tab=scan]{display:none}
   #bPaper,#bStocks,#bIpo,.menu{display:none}
   body:not([data-tab=chart]) :is(#wrap,#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none!important}
-  body:not([data-tab=paper]) :is(#paper,#live,#limits){display:none!important}
+  body:not([data-tab=paper]) :is(#paper,#ptr,#live,#limits){display:none!important}
   body:not([data-tab=stocks]) #stocks{display:none!important}
   body:not([data-tab=ipo]) #ipo{display:none!important}
   #cbox{height:calc(100vh - 196px)}
@@ -283,6 +289,12 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 <section id="ipo"><div class="p-head"><b>IPOs</b><span class="mu" id="iinfo">Loading…</span></div><div id="ires" aria-live="polite"></div></section>
 <div id="live"></div>
 <div id="paper"></div>
+<section id="ptr">
+  <div class="p-head"><b>Trades by date</b><span class="mu">Paper trades, all strategies</span></div>
+  <div class="ctl" id="ptDays"></div>
+  <div class="ctl"><label>From <input type="date" id="ptFrom"></label><label>To <input type="date" id="ptTo"></label></div>
+  <div id="ptOut" aria-live="polite"><p class="mu">Loading trades…</p></div>
+</section>
 <section id="limits"><p class="mu">Loading limits…</p></section>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
@@ -506,9 +518,6 @@ function renderPaper(p){
     `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
     `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>' : '';
   h += grp('By strategy', p.strategies || []) + grp('By setup', p.setups) + grp('By symbol', p.symbols);
-  h += '<h3>Latest closed trades</h3>' + (p.recent.length ? '<div class="cards">' + p.recent.map(x =>
-    `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
-    `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>' : none);
   if ($('paper')._h !== h) {                     // don't redraw while reading / scrolling
     const box = $('addamt'), val = box && box.value, typing = box && document.activeElement === box;
     $('paper')._h = h; $('paper').innerHTML = h;
@@ -1039,6 +1048,74 @@ function tradeToasts(p){
   }
   seenOpen = now;
 }
+// ---- paper trades by date
+let ptSel = 'latest', ptSig = null, ptN = 0;                  // ptSel: latest, 0/1/2 days ago, 'week' or 'pick' (calendar)
+const ptIso = back => new Date(Date.now() + 198e5 - back * 864e5).toISOString().slice(0, 10);   // date in India
+const ptName = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', {weekday:'short', day:'numeric', month:'short', timeZone:'UTC'});
+function ptRange(){
+  if (ptSel === 'latest') return null;
+  if (ptSel === 'week') return [ptIso(6), ptIso(0)];
+  if (ptSel === 'pick') return [$('ptFrom').value, $('ptTo').value];
+  return [ptIso(ptSel), ptIso(ptSel)];
+}
+function ptHead(){
+  const r = ptRange(), today = ptIso(0);
+  const h = [['latest', 'Latest 15'], [0, 'Today'], [1, 'Yesterday'], [2, 'Day before'], ['week', 'Last 7 days']].map(([k, t]) =>
+    `<button class="btn${ptSel === k ? ' on' : ''}" aria-pressed="${ptSel === k}" data-pt="${k}">${t}${typeof k === 'number' ? ' · ' + ptName(ptIso(k)) : ''}</button>`).join('');
+  if ($('ptDays')._h !== h) { $('ptDays')._h = h; $('ptDays').innerHTML = h; }
+  $('ptFrom').max = $('ptTo').max = today;
+  if (ptSel !== 'pick') { $('ptFrom').value = r ? r[0] : ''; $('ptTo').value = r ? r[1] : ''; }
+}
+async function loadTrades(force){
+  const p = window.stNow && window.stNow.paper;
+  if (tab !== 'paper' || !p) return;
+  const r = ptRange(), sig = JSON.stringify([r, p.all.n, p.open.map(x => [x.sym, x.t, Math.round(x.pnl || 0)])]);
+  if (!force && sig === ptSig) return;                         // nothing new since the last load
+  if (force || !$('ptr').contains(document.activeElement) || document.activeElement.type !== 'date') ptHead();
+  const n = ++ptN;
+  let d;
+  try { d = await getJSON('/api/paper/trades' + (r ? `?from=${r[0]}&to=${r[1]}` : '')); } catch (e) { return; }
+  if (n !== ptN) return;                                       // another day was picked meanwhile
+  if (d.error) { $('ptOut').innerHTML = `<p class="mu">${esc(d.error)}</p>`; return; }
+  ptSig = sig;
+  if (d.first) $('ptFrom').min = $('ptTo').min = d.first;
+  const s = d.stats, when = t => esc(t.slice(5, 16).replace('T', ' '));
+  const name = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}${x.mode ? ` <span class="tag">${esc(x.mode)}</span>` : ''}`;
+  const title = !r ? 'Latest closed trades' : r[0] === r[1] ? ptName(r[0]) : `${ptName(r[0])} to ${ptName(r[1])}`;
+  let h = `<h3>${title}</h3>`;
+  if (!d.rows.length && !d.open.length)
+    h += `<p class="mu">No trades ${r ? 'on these dates' : 'yet'}.</p>` + (d.prev ? `<button class="btn" data-ptday="${d.prev}" style="min-height:42px;background:#1c2130">Show the last day with trades: ${ptName(d.prev)}</button>` : '');
+  else {
+    h += '<div class="tiles">' + tile('Profit / loss', rs(s.pnl), pc(s.pnl)) + tile('Closed trades', s.n) +
+      tile('Wins / losses', `${s.wins} / ${s.n - s.wins}`) + tile('Win rate', s.win_pct == null ? '-' : f(s.win_pct, 0) + '%') +
+      (d.open.length ? tile('Still open', d.open.length, 'or') : '') + '</div>';
+    if (d.strategies.length) h += '<h3>By strategy</h3><div class="cards">' + d.strategies.map(g => `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
+      `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>';
+    h += '<h3>Trades</h3><div class="cards">' + d.open.map(x => `<div class="card"><div class="r"><b>${name(x)} <span class="tag or">OPEN</span></b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
+        `<div>${when(x.t)} · still open</div><div>${esc(x.why)}</div></div>`).join('') +
+      d.rows.map(x => `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
+        `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>';
+  }
+  if ($('ptOut')._h !== h) { $('ptOut')._h = h; $('ptOut').innerHTML = h; }
+}
+$('ptr').addEventListener('click', e => {
+  const b = e.target.closest('[data-pt]'), g = e.target.closest('[data-ptday]');
+  if (b) ptSel = isNaN(b.dataset.pt) ? b.dataset.pt : +b.dataset.pt;
+  else if (g) { ptSel = 'pick'; $('ptFrom').value = $('ptTo').value = g.dataset.ptday; }
+  else return;
+  loadTrades(true);
+});
+$('ptr').addEventListener('change', e => {
+  const a = $('ptFrom'), z = $('ptTo');
+  if (!a.value && !z.value) ptSel = 'latest';
+  else {
+    if (!a.value || !z.value || (ptSel !== 'pick' && e.target === a) || a.value > z.value) a.value = z.value = e.target.value || a.value || z.value;
+    ptSel = 'pick';
+  }
+  loadTrades(true);
+});
+setInterval(loadTrades, 2000);
+
 async function loadLimits(){
   if (tab !== 'paper' || $('limits').contains(document.activeElement)) return;   // never wipe what you are typing
   try {

@@ -237,6 +237,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
   Holdings, open and sold P&L show in the Paper panel with a **Sell** button. It uses the same paper cash.
 - **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
+  **Trades by date** under it shows the trades and profit of today, yesterday, the day before, the last 7 days, or any dates you pick in the calendar.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
   Each open trade is saved with its own exit rules (S1 stop-only with its Fibonacci steps, Groww close-only stop, S9 booking
   level ...), and the daily entry limits still count trades made before the restart. Live positions keep them too.

@@ -5552,6 +5552,29 @@ def start_web():
         app_token_drop(bearer())
         return jsonify({"ok": True})
 
+    codes = {}                                       # one-time codes: the app opens the full dashboard without the password
+
+    @app.route("/api/app/webcode", methods=["POST"])
+    def app_webcode():
+        if not app_token_ok(bearer()):
+            return jsonify({"error": "login"}), 401
+        now = time.time()
+        for k in [k for k, v in list(codes.items()) if v < now]:
+            codes.pop(k, None)
+        code = os.urandom(24).hex()
+        codes[code] = now + 60
+        return jsonify({"code": code})
+
+    @app.route("/app/enter")
+    def app_enter():
+        """The desktop app's Chart & more window: a code from /api/app/webcode (used once, 60 s) logs this window in."""
+        exp = codes.pop(request.args.get("c", ""), 0)
+        if not request.is_secure or exp < time.time():
+            return redirect("/login")
+        session["ok"] = True
+        session.permanent = True
+        return redirect("/")
+
     @app.route("/api/app/summary")
     def app_summary():
         """Everything the desktop app's Paper screen needs, without chart data."""

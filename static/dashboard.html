@@ -505,6 +505,9 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>` +
+       `<div class="ctl">${['CRUDEOIL', 'GOLD'].filter(x => ((last && last.symbols) || []).includes(x)).map(x => { const st = ((last && last.sym_stop) || []).includes(x);
+         return `<button class="btn ${st ? 'on' : 'off'}" data-symstop="${x}" data-st="${st ? 1 : ''}">${st ? '▶ Start' : '⏸ Stop'} ${x === 'CRUDEOIL' ? 'crude' : 'gold'}</button>`; }).join('')}` +
+       `<span class="mu" style="align-self:center">${((last && last.sym_stop) || []).length ? 'Stopped: <b class="or">' + last.sym_stop.join(', ') + '</b> · open trades still exit' : 'Crude and gold calls are on'}</span></div>` +
        `<div class="ctl"><label class="mu" style="align-self:center" for="addamt">Add money</label>` +
        `<input id="addamt" type="number" inputmode="numeric" min="1000" max="10000000" step="1000" value="100000" style="width:9em;min-height:42px">` +
        `<button class="btn" data-ctl="add">💰 Add to paper account</button><span class="mu" style="align-self:center">Capital ₹${f(p.capital, 0)} · trades are kept</span></div>`;
@@ -779,6 +782,16 @@ $('paper').addEventListener('click', async e => {
     try { await post('/api/strategy', {n, on}); tick(true); }
     catch (err) { if (err.message != 'login') alert(err.message); }
     finally { sb.disabled = false; }
+    return;
+  }
+  const ss = e.target.closest('[data-symstop]');
+  if (ss) {
+    const sym = ss.dataset.symstop, on = !ss.dataset.st;
+    if (!confirm(on ? `Stop new ${sym} BUY calls?\n\nNo new ${sym} trades (all strategies). Open ${sym} trades still get SL, target and exit alerts.` : `Start ${sym} BUY calls again?`)) return;
+    ss.disabled = true;
+    try { await post('/api/symstop', {sym, on}); await tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { ss.disabled = false; }
     return;
   }
   const c = e.target.closest('[data-ctl]');

@@ -1406,23 +1406,53 @@ def pause_path():
     return os.path.join(CFG["DATA_DIR"], "pause.json")
 
 
-def paused():
-    """True while new BUY calls are paused. Survives restarts. Exits, SL and targets keep working."""
+def pause_state():
     try:
         with open(pause_path(), encoding="utf-8") as f:
-            return bool(json.load(f).get("on"))
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
-        return False
+        return {}
+
+
+def stopped_syms():
+    """Symbols stopped with their own button on the dashboard (e.g. CRUDEOIL, GOLD)."""
+    return sorted(x for x in pause_state().get("syms", []) if isinstance(x, str))
+
+
+def paused(name=None):
+    """True while new BUY calls are paused (all symbols, or this symbol). Survives restarts. Exits, SL and targets keep working."""
+    d = pause_state()
+    return bool(d.get("on")) or (name is not None and name in d.get("syms", []))
+
+
+def write_pause(d):
+    tmp = pause_path() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, pause_path())
+
+
+def set_sym_stop(name, on, who):
+    with PAUSE_LOCK:
+        d = pause_state()
+        syms = set(d.get("syms", []))
+        if (name in syms) == on:
+            return False
+        d["syms"] = sorted(syms | {name} if on else syms - {name})
+        write_pause(d)
+    log.info("%s new BUY calls %s by %s", name, "stopped" if on else "started", who)
+    tg_text(f"⏸ <b>{name}: new BUY calls STOPPED</b>\nOpen {name} trades still get their SL, target and exit alerts."
+            if on else f"▶️ <b>{name}: new BUY calls STARTED again</b>")
+    return True
 
 
 def set_pause(on, who):
     with PAUSE_LOCK:
-        if paused() == on:
+        d = pause_state()
+        if bool(d.get("on")) == on:
             return False
-        tmp = pause_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")}, f)
-        os.replace(tmp, pause_path())
+        write_pause({**d, "on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")})
     log.info("new BUY calls %s by %s", "paused" if on else "started", who)
     tg_text("⏸ <b>New BUY calls PAUSED</b>\nOpen trades still get their SL, target and exit alerts. Updates continue."
             if on else "▶️ <b>New BUY calls STARTED again</b>")
@@ -2319,8 +2349,8 @@ class Bot:
         # entries (none while paused)
         day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
-        self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused() and strat_on(1))
-        for side in () if paused() or not strat_on(1) or self.name in CFG["S1_SKIP"] or                 (CFG["S1_FIRST_ONLY"] and self.strat == 1) else ("CE", "PE"):   # first-break-only: no other S1 entries
+        self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused(self.name) and strat_on(1))
+        for side in () if paused(self.name) or not strat_on(1) or self.name in CFG["S1_SKIP"] or                 (CFG["S1_FIRST_ONLY"] and self.strat == 1) else ("CE", "PE"):   # first-break-only: no other S1 entries
             ok = a["ok_" + side.lower()]
             why = s1_news_gate(self, side, a)
             setup = why is not None and all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
@@ -2616,7 +2646,7 @@ class Bot:
             skip = "already in a trade"
         elif not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["late"]):
             skip = "outside entry hours"
-        elif paused() or not strat_on(1):
+        elif paused(self.name) or not strat_on(1):
             skip = "calls paused / Strategy 1 off"
         elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
             skip = "daily stop"
@@ -2710,7 +2740,7 @@ class Bot:
             skip = "already in a trade"
         elif not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["late"]):
             skip = "outside entry hours"
-        elif paused() or not strat_on(1):
+        elif paused(self.name) or not strat_on(1):
             skip = "calls paused / Strategy 1 off"
         elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
             skip = "daily stop"
@@ -3131,7 +3161,7 @@ class Bot:
         elif tr:
             st, msg = 3, "IN TRADE - DON'T ADD MORE"
             why = f"Follow your plan  |  SL {fmt(tr['sl'])}  |  Target {fmt(tr['tgt'])}"
-        elif paused():
+        elif paused(self.name):
             st, msg = 1, "CALLS PAUSED"
             why = "New BUY calls are paused. Press Start on the dashboard or send /resume"
         elif self.strat == 1 and self.name in CFG["S1_SKIP"]:
@@ -3507,7 +3537,7 @@ class Bot:
 
     def expiry_check(self, a, w):
         """Expiry-day momentum alert: break of the day's high/low with trend + cheap OTM strike."""
-        if not CFG["EXPIRY_ALERTS"] or paused():
+        if not CFG["EXPIRY_ALERTS"] or paused(self.name):
             return None
         c, p = w[-1], w[-2]
         d, t = c["t"].date(), c["t"].time()
@@ -3679,7 +3709,7 @@ class Strategy2(Bot):
         skip = None
         if self.trade or (not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["entry_to"])):
             skip = "outside entry hours"
-        elif paused():
+        elif paused(self.name):
             skip = "calls paused"
         elif not strat_on(2):
             skip = "Strategy 2 switched off"
@@ -3783,7 +3813,7 @@ class Strategy3(Strategy2):
             rg = [x for x in self.cs[-200:] if x["t"].date() == day and CFG["S3_FROM"] <= x["t"].time() < CFG["S3_TO"]]
             if len(rg) >= 6:
                 self.rng = {"day": day, "hi": max(x["h"] for x in rg), "lo": min(x["l"] for x in rg), "used": False}
-                if notify and enter and not self.demo and strat_on(3) and not paused():
+                if notify and enter and not self.demo and strat_on(3) and not paused(self.name):
                     self.out(f"{self.tag}\n📐 <b>{self.name}: today's range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}</b> "
                              f"({CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M})\nBUY CE if price goes above {self.rng['hi']:,.0f}, "
                              f"BUY PE if it goes below {self.rng['lo']:,.0f} (until {CFG['S3_LAST']:%H:%M}). Paper.", notify)
@@ -3852,7 +3882,7 @@ class Strategy3(Strategy2):
         side, risk = ("CE" if d == 1 else "PE"), (px - sl) * d
         per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         skip = None
-        if paused() or not strat_on(3):
+        if paused(self.name) or not strat_on(3):
             skip = "calls paused / Strategy 3 off"
         elif day_stop(t.date(), self):
             skip = "daily stop"
@@ -3989,7 +4019,7 @@ class PaperStrat(Strategy2):
         d, sl, why, px, t = sig
         if not self.demo and not (self.entry_from() <= t.time() < self.sess["late"]):
             return
-        if paused() or not strat_on(self.strat) or day_stop(t.date(), self):
+        if paused(self.name) or not strat_on(self.strat) or day_stop(t.date(), self):
             return
         risk = (px - sl) * d
         if risk <= px * getattr(self, "min_risk", 0.0005):   # too tight to survive normal wiggle
@@ -5473,6 +5503,7 @@ def start_web():
         d["symbols"] = list(BOTS)
         d["paper"] = PAPER.view() if PAPER else None
         d["paused"] = paused()
+        d["sym_stop"] = stopped_syms()
         d["strategies"] = {"1": strat_on(1), "2": strat_on(2), "3": strat_on(3), "s3_ready": bool(CFG["STRATEGY3"]),
                            "s2_ready": bool(CFG["STRATEGY2"]),
                            "s2_skip": sorted(CFG["S2_SKIP"]), "list": strat_list(d["paper"]),
@@ -5509,6 +5540,16 @@ def start_web():
             return jsonify({"error": "bad request"}), 400
         set_pause(body["on"], "dashboard")
         return jsonify({"paused": paused()})
+
+    @app.route("/api/symstop", methods=["POST"])
+    def symstop_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        if not body or not isinstance(body.get("on"), bool) or body.get("sym") not in BOTS:
+            return jsonify({"error": "bad request"}), 400
+        set_sym_stop(body["sym"], body["on"], "dashboard")
+        return jsonify({"sym_stop": stopped_syms()})
 
     @app.route("/api/live")
     def live_api():

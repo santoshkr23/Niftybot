@@ -379,6 +379,34 @@ class Kite:
                    and x.get("exchange") == inst["exchange"] and x.get("product") == "MIS")
 
 
+# ------------------------------------------------------------ Dhan keys added from the desktop app
+def keys_path(data_dir):
+    return os.path.join(data_dir, "dhan_keys.json")
+
+
+def load_keys(data_dir):
+    """(client id, token) saved from the desktop app, or None. They win over nifty-bot.env."""
+    try:
+        with open(keys_path(data_dir), encoding="utf-8") as f:
+            d = json.load(f)
+        return (d["client_id"], d["token"]) if d.get("client_id") and d.get("token") else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def save_keys(data_dir, cid, token):
+    p = keys_path(data_dir)
+    tmp = p + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump({"client_id": cid, "token": token, "at": now_ist().isoformat(timespec="seconds")}, f)
+    os.replace(tmp, p)
+
+
+def mask(cid):
+    cid = str(cid or "")
+    return ("•" * max(0, len(cid) - 4) + cid[-4:]) if cid else ""
+
+
 # ------------------------------------------------------------ the live desk
 class LiveDesk:
     """Places and tracks real orders. All broker calls run on one worker thread, so the price loop never waits."""
@@ -388,12 +416,15 @@ class LiveDesk:
         self.path = os.path.join(data_dir, "live.json")
         self.lock = threading.RLock()
         self.q = queue.Queue()
+        self.data_dir = data_dir
         name = (cfg.get("LIVE_BROKER") or "").lower()
+        keys = load_keys(data_dir) if broker is None and name in ("", "dhan") else None
+        self.keys_from = "app" if keys else "env"
         if broker is not None:
             self.broker = broker
-        elif name == "dhan":
-            self.broker = Dhan(cfg.get("DHAN_CLIENT_ID", ""), cfg.get("DHAN_ACCESS_TOKEN", ""),
-                               os.path.join(data_dir, "dhan_token.json"))
+        elif name == "dhan" or keys:
+            cid, tok = keys or (cfg.get("DHAN_CLIENT_ID", ""), cfg.get("DHAN_ACCESS_TOKEN", ""))
+            self.broker = Dhan(cid, tok, os.path.join(data_dir, "dhan_token.json"))
         elif name in ("zerodha", "kite"):
             self.broker = Kite(cfg.get("KITE_API_KEY", ""), cfg.get("KITE_API_SECRET", ""), os.path.join(data_dir, "kite_token.json"))
         else:
@@ -437,6 +468,23 @@ class LiveDesk:
 
     def enabled(self):
         return bool(self.broker) and self.state["on"]
+
+    def use_keys(self, cid, token):
+        """New Dhan client id / token from the desktop app: saved on the server and used at once (no restart)."""
+        if self.broker is not None and not isinstance(self.broker, Dhan):
+            raise BrokerError(f"This bot uses {self.broker.name}. Its keys stay in nifty-bot.env")
+        with self.lock:
+            if self.active() and self.broker and cid != self.broker.cid:
+                raise BrokerError("A live position is open: sell it before you switch to another Dhan account")
+            save_keys(self.data_dir, cid, token)
+            self.broker = Dhan(cid, token, os.path.join(self.data_dir, "dhan_token.json"))
+            if self.inst is None:
+                self.inst = Instruments(self.data_dir, "dhan")
+            self.keys_from, self.status_t, self.token_t = "app", 0, 0
+            self.told.pop("token", None)
+        end = self.broker.until
+        self.note(f"🔑 Dhan keys updated from the desktop app (client {mask(cid)})"
+                  + (f". The token works until {end:%d %b %H:%M}" if end else ""))
 
     def strats(self):
         """Numbers of the strategies that trade real money."""
@@ -974,8 +1022,8 @@ class LiveDesk:
         if self.state["on"] and left is not None and left < dt.timedelta(hours=16 if err else 3) and time.time() - self.told.get("token", 0) > 6 * 3600:
             self.told["token"] = time.time()
             self.note(f"🔑 The {b.name} token " + ("has ended" if left <= dt.timedelta(0) else f"ends at {b.until:%H:%M}")
-                      + (f" and could not be renewed ({err})" if err else "") + ". Create a new one on web.dhan.co, put it in "
-                      "nifty-bot.env as DHAN_ACCESS_TOKEN and restart the bot. Without a working token it can't buy or sell.")
+                      + (f" and could not be renewed ({err})" if err else "") + ". Create a new one on web.dhan.co and add it in "
+                      "the desktop app (Broker keys), or put it in nifty-bot.env as DHAN_ACCESS_TOKEN and restart the bot. Without a working token it can't buy or sell.")
 
     # ---- MCX crude futures price (for the crude chart; works with live trading off)
     def mcx_contract(self, sym="CRUDEOIL"):
@@ -1058,6 +1106,7 @@ class LiveDesk:
         return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "can": list(LIVE_CAN), "results": self.results(),
                 "pending": pend, "open": [p for p in s["positions"] if p["status"] in ("open", "entering")],
                 "token_until": self.broker.until.isoformat() if getattr(self.broker, "until", None) else None,
+                "client": mask(getattr(self.broker, "cid", "")), "keys_from": self.keys_from,
                 "closed": [p for p in s["positions"] if p["status"] == "closed"][-10:][::-1], "today": self.today_stats(),
                 "log": s["log"][:12], "mcx": bool(self.cfg.get("LIVE_MCX")),
                 "login": self.broker.login_url() if isinstance(self.broker, Kite) else None,

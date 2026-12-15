@@ -234,6 +234,16 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
 7. Kill switches: **EXIT ALL LIVE** and **Turn LIVE off** in the dashboard, `/exitall` and `/liveoff` in your private Telegram chat.
 8. P&L shown is before brokerage and taxes. Positions closed in the broker app: press **Closed in app** so the bot stops tracking them.
 
+## Desktop app (Windows / Mac): `Niftybot-desktop`
+A separate, private app with its own screens (Live, Paper, Broker keys, Settings). It uses this bot's API over an encrypted port:
+- `HTTPS_PORT=8443` (default; `0` = off). The bot makes its own certificate (`https_cert.pem`) on first start and logs its
+  fingerprint: `journalctl -u nifty-bot | grep -i fingerprint | tail -1`. Open the port: `ufw allow 8443/tcp` (and in your VPS
+  company's firewall panel if it has one).
+- Log in with `DASH_USER` / `DASH_PASS`. Each app login gets its own token (30 days, only its hash is kept in `app_tokens.json`).
+- **Broker keys** screen: your Dhan client ID and access token are sent over the encrypted link, saved on the server in
+  `dhan_keys.json` and used at once (no restart). Keys saved from the app win over `DHAN_CLIENT_ID` / `DHAN_ACCESS_TOKEN` in
+  nifty-bot.env. Keys are never accepted on the plain http port.
+
 ## Paper trading (`PAPER=1`)
 Every BUY signal automatically becomes a simulated trade. **The bot has no broker connection and never places real orders.**
 - One open trade per symbol, with the same stop-loss, target and exits as the alerts. Skipped if there isn't enough cash.

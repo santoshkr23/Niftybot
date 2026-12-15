@@ -8,6 +8,9 @@ pause.json*
 live.json*
 kite_token.json*
 dhan_token.json*
+dhan_keys.json*
+app_tokens.json*
+https_*.pem
 instruments_*.json*
 stock_scan.json*
 stock_options.json*

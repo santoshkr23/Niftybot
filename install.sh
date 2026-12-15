@@ -11,5 +11,5 @@ cp nifty-bot.service /etc/systemd/system/
 systemctl stop nifty 2>/dev/null || true; systemctl disable nifty 2>/dev/null || true   # old v1 bot
 systemctl daemon-reload
 systemctl enable nifty-bot
-command -v ufw >/dev/null && ufw allow 8080/tcp || true
+command -v ufw >/dev/null && ufw allow 8080/tcp && ufw allow 8443/tcp || true
 echo "Now edit /root/nifty-bot/nifty-bot.env, then run: systemctl restart nifty-bot"

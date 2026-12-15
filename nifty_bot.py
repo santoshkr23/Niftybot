@@ -22,6 +22,7 @@ import re
 import xml.etree.ElementTree as ET
 from email.utils import parsedate_to_datetime
 import datetime as dt
+import hashlib
 import hmac
 import io
 import json
@@ -50,6 +51,7 @@ CFG = {
     "DASH_USER": E("DASH_USER", "admin"),
     "DASH_PASS": E("DASH_PASS", ""),              # dashboard disabled if empty
     "WEB_PORT": int(E("WEB_PORT", "8080")),
+    "HTTPS_PORT": int(E("HTTPS_PORT", "8443")),          # encrypted port for the desktop app (0 = off)
     "DATA_DIR": E("DATA_DIR", os.path.dirname(os.path.abspath(__file__))),
     "POLL_SECONDS": float(E("POLL_SECONDS", "1")),
     "STATUS_MINUTES": float(E("STATUS_MINUTES", "3")),   # how often the status is checked
@@ -5430,6 +5432,84 @@ class Feed:
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+# ============================================================ HTTPS for the desktop app
+def https_files():
+    """(certificate, key) for the HTTPS port; made once with openssl (a self-signed certificate: the desktop app
+    trusts exactly this one, after you compare its fingerprint). None if it can't be made."""
+    cert, key = (os.path.join(CFG["DATA_DIR"], f"https_{x}.pem") for x in ("cert", "key"))
+    if not (os.path.exists(cert) and os.path.exists(key)):
+        import subprocess
+        try:
+            subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650", "-sha256",
+                            "-subj", "/CN=niftybot", "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=60)
+            os.chmod(key, 0o600)
+        except (OSError, subprocess.SubprocessError) as e:
+            log.error("HTTPS off: could not make a certificate with openssl (%s)", e)
+            return None
+        log.info("HTTPS certificate made. Fingerprint: %s", https_fingerprint(cert))
+    return cert, key
+
+
+def https_fingerprint(cert=None):
+    import ssl
+    cert = cert or os.path.join(CFG["DATA_DIR"], "https_cert.pem")
+    with open(cert, encoding="ascii") as f:
+        der = ssl.PEM_cert_to_DER_cert(f.read())
+    return ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
+
+
+# desktop app logins: a random token per device, only its hash is kept on the server
+APP_LOCK = threading.Lock()
+
+
+def app_tokens_path():
+    return os.path.join(CFG["DATA_DIR"], "app_tokens.json")
+
+
+def app_tokens():
+    try:
+        with open(app_tokens_path(), encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_app_tokens(d):
+    p = app_tokens_path()
+    tmp = p + ".tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, p)
+
+
+def app_token_new(device):
+    tok = os.urandom(32).hex()
+    with APP_LOCK:
+        d = {k: v for k, v in app_tokens().items() if v.get("exp", "") > now_ist().isoformat()}
+        d[hashlib.sha256(tok.encode()).hexdigest()] = {"exp": (now_ist() + dt.timedelta(days=30)).isoformat(timespec="seconds"),
+                                                       "device": str(device or "")[:40], "at": now_ist().isoformat(timespec="seconds")}
+        write_app_tokens(dict(sorted(d.items(), key=lambda kv: kv[1]["at"])[-20:]))
+    return tok
+
+
+def app_token_ok(tok):
+    if not tok or len(tok) != 64:
+        return False
+    v = app_tokens().get(hashlib.sha256(tok.encode()).hexdigest())
+    return bool(v) and v.get("exp", "") > now_ist().isoformat()
+
+
+def app_token_drop(tok):
+    with APP_LOCK:
+        d = app_tokens()
+        if d.pop(hashlib.sha256((tok or "").encode()).hexdigest(), None):
+            write_app_tokens(d)
+
+
+KEY_RE = re.compile(r"[A-Za-z0-9._\-]{20,4000}")
+
+
 def start_web():
     if not CFG["DASH_PASS"]:
         log.warning("DASH_PASS not set - web dashboard disabled")
@@ -5441,8 +5521,69 @@ def start_web():
     page = open(os.path.join(HERE, "static", "dashboard.html"), encoding="utf-8").read()
     login_page = open(os.path.join(HERE, "static", "login.html"), encoding="utf-8").read()
 
+    def bearer():
+        """The desktop app's token (only accepted on the HTTPS port)."""
+        h = request.headers.get("Authorization", "")
+        return h[7:].strip() if request.is_secure and h.startswith("Bearer ") else None
+
     def ok():
-        return session.get("ok") is True
+        return session.get("ok") is True or app_token_ok(bearer())
+
+    def too_many(ip):
+        return fails.get(ip, (0, 0))[0] >= 5 and time.time() - fails[ip][1] < 600
+
+    @app.route("/api/app/login", methods=["POST"])
+    def app_login():
+        if not request.is_secure:
+            return jsonify({"error": "Use the HTTPS port"}), 403
+        ip, b = request.remote_addr, request.get_json(silent=True) or {}
+        if too_many(ip):
+            return jsonify({"error": "Too many tries, wait 10 minutes"}), 429
+        u, p = b.get("u"), b.get("p")
+        if isinstance(u, str) and isinstance(p, str) and hmac.compare_digest(u, CFG["DASH_USER"]) and hmac.compare_digest(p, CFG["DASH_PASS"]):
+            fails.pop(ip, None)
+            log.info("desktop app login from %s (%s)", ip, str(b.get("device", ""))[:40])
+            return jsonify({"token": app_token_new(b.get("device")), "user": CFG["DASH_USER"]})
+        fails[ip] = (fails.get(ip, (0, 0))[0] + 1, time.time())
+        return jsonify({"error": "Wrong user or password"}), 401
+
+    @app.route("/api/app/logout", methods=["POST"])
+    def app_logout():
+        app_token_drop(bearer())
+        return jsonify({"ok": True})
+
+    @app.route("/api/app/summary")
+    def app_summary():
+        """Everything the desktop app's Paper screen needs, without chart data."""
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        p = PAPER.view() if PAPER else None
+        return send({"paper": p, "paused": paused(), "sym_stop": stopped_syms(), "symbols": list(BOTS),
+                     "strategies": strat_list(p), "now": now_ist().isoformat(timespec="seconds")})
+
+    @app.route("/api/live/keys", methods=["POST"])
+    def live_keys():
+        global LIVE
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        if not request.is_secure:
+            return jsonify({"error": "Keys are only accepted over HTTPS (the desktop app)"}), 403
+        b = button_body() or {}
+        cid, tok = str(b.get("client_id", "")).strip(), str(b.get("token", "")).strip()
+        if b.get("confirm") != "KEYS" or not re.fullmatch(r"\d{5,20}", cid) or not KEY_RE.fullmatch(tok):
+            return jsonify({"error": "Check the client ID (digits only) and the access token"}), 400
+        try:
+            if LIVE is None:
+                broker.save_keys(CFG["DATA_DIR"], cid, tok)
+                LIVE = broker.LiveDesk(dict(CFG, LIVE_BROKER="dhan"), CFG["DATA_DIR"], tg_text)
+                LIVE.note(f"🔑 Dhan keys added from the desktop app (client {broker.mask(cid)}). Live trading is OFF until you turn it on.")
+            else:
+                LIVE.use_keys(cid, tok)
+        except broker.BrokerError as e:
+            return jsonify({"error": str(e)}), 409
+        LIVE.status_t = 0
+        v = LIVE.view()
+        return jsonify({"ok": True, "status": v["status"], "client": v["client"], "token_until": v["token_until"]})
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -5526,6 +5667,9 @@ def start_web():
     def button_body():
         """JSON body of a dashboard button, or None. Another website can't press these buttons for you:
         same site only, and a JSON body (a plain form post from elsewhere can't send one)."""
+        if app_token_ok(bearer()):                  # the desktop app: a token in a header can't come from another site
+            body = request.get_json(silent=True)
+            return body if isinstance(body, dict) else None
         origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
         same = origin.split("://", 1)[-1].split("/", 1)[0] == request.host
         body = request.get_json(silent=True)
@@ -5923,6 +6067,11 @@ def start_web():
     threading.Thread(target=lambda: app.run(host="0.0.0.0", port=CFG["WEB_PORT"], threaded=True,
                                             use_reloader=False), daemon=True).start()
     log.info("Dashboard on http://0.0.0.0:%d", CFG["WEB_PORT"])
+    files = CFG["HTTPS_PORT"] and https_files()
+    if files:
+        threading.Thread(target=lambda: app.run(host="0.0.0.0", port=CFG["HTTPS_PORT"], threaded=True, use_reloader=False,
+                                                ssl_context=files), daemon=True).start()
+        log.info("Desktop app port: https://0.0.0.0:%d  certificate fingerprint %s", CFG["HTTPS_PORT"], https_fingerprint(files[0]))
     return app
 
 
@@ -5930,6 +6079,9 @@ def start_web():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     load_limits()                                    # day limits saved from the dashboard
+    if "--fingerprint" in sys.argv:                  # for the desktop app's first connection
+        print("Desktop app certificate fingerprint (SHA-256):\n" + https_fingerprint((https_files() or [None])[0]))
+        sys.exit(0)
     if "--test" in sys.argv:
         CFG["SYMBOLS"] = ["NIFTY"]
         run_demo_all(candles=300, notify_last=0)

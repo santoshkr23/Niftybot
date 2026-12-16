@@ -16,10 +16,17 @@ import logging
 import math
 import os
 import queue
+import socket
 import threading
 import time
 
 import requests
+import urllib3.util.connection as _u3
+
+# Brokers only accept orders from the static IP you registered (an IPv4 number). Many VPS also have IPv6, and
+# then requests may leave over IPv6 and the broker answers "Invalid IP". So connect over IPv4 only (FORCE_IPV4=0 turns it off).
+if os.environ.get("FORCE_IPV4", "1") != "0":
+    _u3.allowed_gai_family = lambda: socket.AF_INET
 
 log = logging.getLogger("nifty")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
@@ -44,6 +51,19 @@ def round_tick(px, tick, up):
 LIVE_CAN = (1, 2, 5, 6, 7, 9, 10, 11, 12)      # strategies that may trade real money: they BUY options on an index.
 # Not S3 (MCX crude / gold) and not S8 (sells options: big margin, unlimited loss).
 LIVE_START = (2, 6)              # the ones that do until you change it on the dashboard
+
+
+_PUBLIC_IP = {}
+
+
+def public_ip():
+    """This server's public IPv4 as the internet sees it (cached 10 minutes)."""
+    if time.time() - _PUBLIC_IP.get("at", 0) > 600:
+        try:
+            _PUBLIC_IP.update(ip=requests.get("https://api.ipify.org", timeout=5).text.strip()[:45], at=time.time())
+        except Exception:  # noqa
+            return "unknown"
+    return _PUBLIC_IP["ip"]
 
 
 class BrokerError(Exception):
@@ -231,7 +251,11 @@ class Dhan:
             d = {}
         if not r.ok:
             d = d if isinstance(d, dict) else {}
-            raise BrokerError(f"Dhan {r.status_code}: {d.get('errorMessage') or d.get('remarks') or r.text[:150]}",
+            msg = f"Dhan {r.status_code}: {d.get('errorMessage') or d.get('remarks') or r.text[:150]}"
+            if "invalid ip" in msg.lower():
+                msg += (f". Dhan sees this server as {public_ip()}: that exact number must be the Primary IP in web.dhan.co"
+                        " > DhanHQ Trading APIs > Static IP Setting, and the token must be made after saving it")
+            raise BrokerError(msg,
                               sure=400 <= r.status_code < 500)
         return d
 

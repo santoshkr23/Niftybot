@@ -211,12 +211,12 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 #ptr input{min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif;color-scheme:dark}
 #ptr .ctl .btn.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}
 #ptr :is(button,input):focus-visible{outline:2px solid #82b1ff;outline-offset:1px}
-#limits .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
-#limits label{display:block;color:var(--mu);font-size:12px}
-#limits input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
-#limits input:focus{outline:2px solid var(--acc);border-color:transparent}
-#limits .btn{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;min-height:42px;font-weight:700;padding:8px 18px}
-#limits .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
+#limits .lim,#live .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
+#limits label,#live .lim label{display:block;color:var(--mu);font-size:12px}
+#limits input,#live .lim input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
+#limits input:focus,#live .lim input:focus{outline:2px solid var(--acc);border-color:transparent}
+#limits .btn,#live [data-live=limits]{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;min-height:42px;font-weight:700;padding:8px 18px}
+#limits .row,#live .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
 #toasts{position:fixed;right:14px;bottom:14px;z-index:60;display:flex;flex-direction:column;gap:8px;pointer-events:none}
 .toast{pointer-events:auto;min-width:240px;max-width:340px;padding:10px 14px;border-radius:12px;background:rgba(22,26,38,.96);border:1px solid #2c3550;border-left:4px solid var(--acc);
   box-shadow:0 10px 30px rgba(0,0,0,.45);animation:tin .3s ease;font-size:13px}
@@ -689,6 +689,7 @@ async function loadLive(force){
          `<button class="btn danger" data-live="exitall">EXIT ALL LIVE</button></div>`;
     h += `<p>Live is <b class="${d.on ? 'dn' : 'mu'}">${d.on ? (d.auto ? 'ON, AUTO: BUY calls place real orders' : 'ON, MANUAL: you confirm each order') : 'OFF'}</b>` +
          ` · ${d.strats.length ? d.strats.map(n => 'S' + n).join(', ') : 'no strategy switched on'}</p>`;
+    if (d.day_stop) h += `<div class="pend"><b class="dn">⛔ Real trading stopped for today: ${esc(d.day_stop)}</b><div class="mu">Paper trades go on. It starts again tomorrow, or raise the limit below.</div></div>`;
     if (d.pending) {
       const left = Math.max(0, Math.round((new Date(d.pending.until) - new Date()) / 1000));
       h += `<div class="pend"><b>S${esc(d.pending.strat || 1)} · ${esc(d.pending.sym)} BUY ${esc(d.pending.side)}</b> · ${esc(d.pending.why)} · spot SL ${m(d.pending.sl)} · target ${m(d.pending.tgt)}` +
@@ -703,6 +704,11 @@ async function loadLive(force){
       Object.entries(d.lots || {}).map(([s, n]) => `<tr class="${n ? '' : 'dim'}"><td><b>${esc(LN[s] || s)}</b>${s === 'CRUDEOIL' && !d.mcx ? '<br><span class="mu">also off by LIVE_MCX=0</span>' : ''}</td>` +
         `<td><button class="btn gray" data-llots="${esc(s)}" data-n="${n - 1}" ${n ? '' : 'disabled'}>−</button> <b class="${n ? 'dn' : 'mu'}">${n ? n + ' lot' + (n > 1 ? 's' : '') : 'BLOCKED'}</b> ` +
         `<button class="btn gray" data-llots="${esc(s)}" data-n="${n + 1}" ${n >= d.max_lots ? 'disabled' : ''}>+</button></td></tr>`).join('') + '</table></div>';
+    if (d.limits) h += '<h3>Day limits <span class="mu">real money, all symbols together. When one is hit, no new real trades today; open trades still exit. 0 = off.</span></h3>' +
+      (d.sym_stops && Object.keys(d.sym_stops).length ? `<p class="or">${Object.values(d.sym_stops).map(esc).join(' · ')}</p>` : '') + '<div class="lim">' + d.limits.map(x =>
+        `<label>${esc(x.label)}<input type="number" inputmode="numeric" min="${x.min}" max="${x.max}" step="1" data-llim="${esc(x.key)}" value="${Math.round(x.value)}"></label>`).join('') +
+      `</div><div class="row"><button class="btn" data-live="limits">Save limits</button><span class="mu">Today: <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b> · ${d.today.trades} real trades · ${d.today.losses} losing` +
+      `${d.day_stop ? ` · <b class="or">stopped: ${esc(d.day_stop)}</b>` : ''}</span></div>`;
     h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
       '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
         const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
@@ -722,7 +728,8 @@ async function loadLive(force){
     h += '<h3>Log</h3>' + d.log.map(x => `<div class="logl">${esc(x.t.slice(11, 16))} ${esc(x.text.replace(/<[^>]+>/g, ''))}</div>`).join('');
     h += '<p class="mu">Orders are LIMIT orders a little past the latest price. The bot keeps trying until a position is sold. A backup stop-loss waits at the broker in case the bot goes down, but a fast market can jump past it. Sell from here, not in the broker app. Keep that app open anyway. Not advice.</p></div>';
   }
-  if (h !== lvHtml) { lvHtml = h; $('live').innerHTML = h; }
+  const typing = document.activeElement && document.activeElement.matches('#live input');   // never wipe what you are typing
+  if (h !== lvHtml && !typing) { lvHtml = h; $('live').innerHTML = h; }
 }
 setInterval(loadLive, 2000);
 $('live').addEventListener('click', async e => {
@@ -750,6 +757,18 @@ $('live').addEventListener('click', async e => {
   }
   const b = e.target.closest('[data-live]');
   if (!b || b.disabled) return;
+  if (b.dataset.live === 'limits') {
+    const v = [...$('live').querySelectorAll('input[data-llim]')].filter(i => +i.value !== +i.defaultValue).map(i => [i.dataset.llim, +i.value]);
+    if (!v.length) return alert('Nothing changed.');
+    if (v.some(([, x]) => !Number.isFinite(x) || x < 0)) return alert('Use numbers, 0 or more.');
+    const lab = Object.fromEntries([...$('live').querySelectorAll('input[data-llim]')].map(i => [i.dataset.llim, i.parentElement.firstChild.textContent]));
+    if (!confirm('Save real money day limits?\n\n' + v.map(([k, x]) => lab[k] + ': ' + (x ? x.toLocaleString('en-IN') : 'OFF')).join('\n'))) return;
+    b.disabled = true;
+    try { for (const [key, value] of v) await post('/api/live/limit', {key, value: Math.round(value)}); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { b.disabled = false; lvHtml = ''; loadLive(true); }
+    return;
+  }
   const a = b.dataset.live, cur = (lvHtml.match(/Live is <b[^>]*>([^<]*)</) || [])[1] || '';
   const isOn = cur.startsWith('ON'), isAuto = cur.includes('AUTO');
   let url, body;
@@ -1201,7 +1220,7 @@ async function loadLimits(){
       `<div class="lim">` + d.limits.map(x => `<label>${esc(x.label)}<input type="number" inputmode="decimal" min="0" max="${x.max}" step="1" data-k="${esc(x.key)}" value="${Math.round(x.value)}"></label>`).join('') + `</div>` +
       `<div class="row"><button class="btn" id="limSave">Save limits</button><span class="mu">Today: <b class="${pc(t.pnl)}">${rs(t.pnl)}</b> · ${t.losses || 0} losing trades` +
       `${d.stop ? ` · <b class="or">stopped: ${esc(d.stop)}</b>` : ''}</span></div>` +
-      `<p class="mu">Live (real money) limits stay in nifty-bot.env (LIVE_MAX_LOSS_DAY).</p>`;
+      `<p class="mu">Live (real money) day limits are on the Live page.</p>`;
   } catch (e) {}
 }
 $('limits').addEventListener('click', async e => {

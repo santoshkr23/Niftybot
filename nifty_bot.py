@@ -160,6 +160,10 @@ CFG = {
     "LIVE_EXIT_TRIES": int(E("LIVE_EXIT_TRIES", "3")),
     "LIVE_MAX_TRADES_DAY": int(E("LIVE_MAX_TRADES_DAY", "5")),
     "LIVE_MAX_LOSS_DAY": float(E("LIVE_MAX_LOSS_DAY", "5000")),
+    # more real-money day limits (0 = off); the Live page wins over these
+    "LIVE_MAX_LOSSES_ALL": int(E("LIVE_MAX_LOSSES_ALL", "0")),
+    "LIVE_MAX_LOSSES_SYM": int(E("LIVE_MAX_LOSSES_SYM", "0")),
+    "LIVE_DAY_TARGET": float(E("LIVE_DAY_TARGET", "0")),
     "LIVE_MAX_ORDER_RS": float(E("LIVE_MAX_ORDER_RS", "50000")),
     "LIVE_CONFIRM_SECONDS": int(E("LIVE_CONFIRM_SECONDS", "120")),
     "LIVE_BACKUP_SL": E("LIVE_BACKUP_SL", "1") == "1",      # a stop-loss order also waits at the broker
@@ -5763,6 +5767,15 @@ def start_web():
             if on and b.get("confirm") != "LIVE":
                 raise broker.BrokerError("Not confirmed")
             LIVE.set_strat(n, on)
+        return live_do(go)
+
+    @app.route("/api/live/limit", methods=["POST"])
+    def live_limit():
+        def go(b):
+            k, v = b.get("key"), b.get("value")
+            if not isinstance(k, str):
+                raise broker.BrokerError("bad request")
+            LIVE.set_limit(k, v)
         return live_do(go)
 
     @app.route("/api/live/lots", methods=["POST"])

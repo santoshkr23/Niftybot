@@ -54,6 +54,12 @@ LIVE_CAN = (1, 2, 5, 6, 7, 9, 10, 11, 12)      # strategies that may trade real 
 # Not S3 (MCX crude / gold) and not S8 (sells options: big margin, unlimited loss).
 LIVE_MAX_LOTS = 10               # most lots per real order that the Live page allows
 LOTS_OFF = "real money is blocked for this index (0 lots on the Live page)"
+# real-money day limits that can be changed on the Live page (they win over nifty-bot.env)
+LIVE_LIMITS = {"LIVE_MAX_LOSS_DAY": ("Max loss a day (₹, all symbols)", 0, 10_000_000),
+               "LIVE_MAX_LOSSES_ALL": ("Max losing trades a day (all symbols)", 0, 100),
+               "LIVE_MAX_LOSSES_SYM": ("Max losing trades a day (per symbol)", 0, 50),
+               "LIVE_DAY_TARGET": ("Day profit target (₹, stop after it)", 0, 10_000_000),
+               "LIVE_MAX_TRADES_DAY": ("Max real trades a day", 0, 100)}
 LIVE_START = (2, 6)              # the ones that do until you change it on the dashboard
 
 
@@ -548,6 +554,38 @@ class LiveDesk:
         self.note(f"🔴 {sym}: " + (f"real orders now {n} lot{'s' if n > 1 else ''}" if n else "real money BLOCKED (paper goes on)")
                   + f" ({who})")
 
+    def limit(self, k):
+        v = (self.state.get("limits") or {}).get(k)
+        return v if isinstance(v, (int, float)) and not isinstance(v, bool) else self.cfg.get(k, 0)
+
+    def set_limit(self, k, v, who="dashboard"):
+        if k not in LIVE_LIMITS:
+            raise BrokerError("unknown limit")
+        _, lo, hi = LIVE_LIMITS[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v or not lo <= v <= hi:
+            raise BrokerError(f"{LIVE_LIMITS[k][0]}: use {lo:,} to {hi:,}")
+        v = int(v)
+        with self.lock:
+            self.state["limits"] = dict(self.state.get("limits") or {}, **{k: v})
+            self.save()
+        lab = LIVE_LIMITS[k][0]
+        self.note(f"🔴 Real money: {lab} is now " + ("off" if not v else f"₹{v:,}" if "₹" in lab else str(v)) + f" ({who})")
+
+    def day_stop(self, sym=None):
+        """Why real trading is stopped for the rest of today by a day limit (all symbols, or this one), or None."""
+        t, L = self.today_stats(), self.limit
+        if L("LIVE_MAX_TRADES_DAY") and t["trades"] >= L("LIVE_MAX_TRADES_DAY"):
+            return f"{t['trades']} real trades today (limit {L('LIVE_MAX_TRADES_DAY')})"
+        if L("LIVE_MAX_LOSS_DAY") and -t["pnl"] >= L("LIVE_MAX_LOSS_DAY"):
+            return f"₹{-t['pnl']:,.0f} lost today (limit ₹{L('LIVE_MAX_LOSS_DAY'):,.0f})"
+        if L("LIVE_DAY_TARGET") and t["pnl"] >= L("LIVE_DAY_TARGET"):
+            return f"day target reached: ₹{t['pnl']:,.0f} made today (target ₹{L('LIVE_DAY_TARGET'):,.0f})"
+        if L("LIVE_MAX_LOSSES_ALL") and t["losses"] >= L("LIVE_MAX_LOSSES_ALL"):
+            return f"{t['losses']} losing real trades today (limit {L('LIVE_MAX_LOSSES_ALL')})"
+        if sym and L("LIVE_MAX_LOSSES_SYM") and t["by_sym"].get(sym, 0) >= L("LIVE_MAX_LOSSES_SYM"):
+            return f"{t['by_sym'][sym]} losing real trades in {sym} today (limit {L('LIVE_MAX_LOSSES_SYM')} per symbol)"
+        return None
+
     def set_strat(self, n, on, who="dashboard"):
         if n not in LIVE_CAN:
             raise BrokerError(f"Strategy {n} can't trade real money")
@@ -589,7 +627,11 @@ class LiveDesk:
         with self.lock:
             rows = [p for p in self.state["positions"] if p["t"][:10] == day]
         done = [p for p in rows if p["status"] == "closed"]
-        return {"trades": len(rows), "pnl": sum(p.get("pnl", 0) for p in done), "losses": sum(1 for p in done if p.get("pnl", 0) < 0)}
+        by_sym = {}
+        for p in done:
+            if p.get("pnl", 0) < 0:
+                by_sym[p["sym"]] = by_sym.get(p["sym"], 0) + 1
+        return {"trades": len(rows), "pnl": sum(p.get("pnl", 0) for p in done), "losses": sum(by_sym.values()), "by_sym": by_sym}
 
     def results(self):
         """Real results of each strategy: {number: {n, wins, pnl, today_n, today_pnl}}."""
@@ -624,10 +666,9 @@ class LiveDesk:
         if end and end < dt.datetime.combine(now_ist().date(), dt.time(15, 30)):
             return (f"the {self.broker.name} token stops at {end:%H:%M on %d %b}, before the market closes. "
                     "Put a new one in nifty-bot.env and restart")
-        if t["trades"] >= c["LIVE_MAX_TRADES_DAY"]:
-            return f"{t['trades']} live trades today (LIVE_MAX_TRADES_DAY)"
-        if c["LIVE_MAX_LOSS_DAY"] and -t["pnl"] >= c["LIVE_MAX_LOSS_DAY"]:
-            return f"₹{-t['pnl']:,.0f} lost live today (LIVE_MAX_LOSS_DAY)"
+        stop = self.day_stop(bot_name)
+        if stop:
+            return f"{stop}. Change it on the Live page"
         return None
 
     # ---- called by the bot (price thread): never waits for the broker
@@ -1175,7 +1216,9 @@ class LiveDesk:
         pend = s["pending"]
         if pend and now_ist() > dt.datetime.fromisoformat(pend["until"]):
             pend = None
-        return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "lots": self.lots(), "max_lots": LIVE_MAX_LOTS, "can": list(LIVE_CAN), "results": self.results(),
+        return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "lots": self.lots(), "max_lots": LIVE_MAX_LOTS,
+                "limits": [{"key": k, "label": lab, "min": lo, "max": hi, "value": self.limit(k)} for k, (lab, lo, hi) in LIVE_LIMITS.items()],
+                "day_stop": self.day_stop(), "sym_stops": {s: self.day_stop(s) for s in KITE_EXCH if self.day_stop(s) and not self.day_stop()}, "can": list(LIVE_CAN), "results": self.results(),
                 "pending": pend, "open": [p for p in s["positions"] if p["status"] in ("open", "entering")],
                 "token_until": self.broker.until.isoformat() if getattr(self.broker, "until", None) else None,
                 "client": mask(getattr(self.broker, "cid", "")), "keys_from": self.keys_from,

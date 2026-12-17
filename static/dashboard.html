@@ -69,6 +69,7 @@ header{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;padding:6px 1
 .card .r b:first-child{white-space:normal;min-width:0;overflow-wrap:anywhere}
 .card .r+.r,.card .r+div{margin-top:3px;color:var(--mu);font-size:12px}
 .card div{overflow-wrap:anywhere}
+.rsibox{margin:6px 0 12px}.rsibox>.cards{margin-top:6px}
 .tag{font-size:10px;border:1px solid var(--line);border-radius:4px;padding:0 4px;color:var(--mu);font-weight:400}
 /* stock search */
 #stocks,#ipo{padding:12px;border-top:1px solid var(--line)}
@@ -280,7 +281,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   <div class="p-head"><span class="mu" id="sinfo">Loading…</span></div>
   <div class="flt">
     <label class="q">Search any NSE share<input type="search" id="sq" placeholder="Symbol or company name, e.g. HAL or Tata Motors" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="60"></label>
-    <label>Group<select id="sg"><option value="">All scanned</option><option value="n200">NIFTY 200</option><option value="defence">Defence</option></select></label>
+    <label>Group<select id="sg"><option value="">All scanned</option><option value="n200">NIFTY 200</option><option value="defence">Defence</option><option value="rsi30">RSI crossed below 30</option><option value="rsi50">RSI crossed above 50</option></select></label>
     <label>Pattern<select id="sp"><option value="">Any or none</option></select></label>
     <label>Trend score<select id="st"><option value="0">Any</option><option value="4">4 or more</option><option value="5">5 or more</option><option value="6">6 only</option></select></label>
     <label>Sort by<select id="so"><option value="score">Trend score</option><option value="rs">Strength vs NIFTY</option><option value="high">Nearest 52-week high</option><option value="sym">Name A to Z</option></select></label>
@@ -622,11 +623,23 @@ function renderStocks(){
       (!p || r.patterns.some(x => setupName(x.name) === p)) && (hits.has(r.sym) || words.every(w => (r.sym + ' ' + r.name).toLowerCase().includes(w))))
     .sort((a, b) => (keys[$('so').value] ? keys[$('so').value](b) - keys[$('so').value](a) : 0) || a.sym.localeCompare(b.sym));
   if (!d.rows.length) { $('sres').innerHTML = ''; return; }
-  $('sres').innerHTML = `<h3>${rows.length} scanned ${rows.length == 1 ? 'stock matches' : 'stocks match'}</h3>` +
+  const rl = (key, title) => {
+    const list = d.rows.filter(r => r[key]).sort((a, b) => (b[key].up - a[key].up) || (key == 'rsi30' ? a.rsi - b.rsi : b.score - a.score));
+    return `<div class="rsibox"><b>${title}</b> <span class="mu">${list.length}</span>` + (list.length ? '<div class="cards">' + list.slice(0, 8).map(r => {
+      const x = r[key], when = x.ago == null ? '' : x.ago == 0 ? 'today' : x.ago + 'd ago';
+      return `<button class="card" data-sym="${esc(r.sym)}"><div class="r"><b>${esc(r.sym)}${r.defence ? ' 🛡' : ''}</b><b>RSI ${f(r.rsi, 0)}</b></div>` +
+        `<div class="${x.up ? 'up' : 'dn'}">${x.up ? '🟢' : '🔴'} ${esc(x.status)}</div>` +
+        `<div class="mu">₹${f(r.price)}${when ? ' · crossed ' + when : ''}${x.chg == null ? '' : ` · since <span class="${pc(x.chg)}">${x.chg >= 0 ? '+' : ''}${f(x.chg, 1)}%</span>`} · trend ${r.score}/6</div></button>`;
+    }).join('') + '</div>' + (list.length > 8 ? `<div class="mu">${list.length - 8} more: Group filter</div>` : '') : '<div class="mu">None right now</div>') + '</div>';
+  };
+  const hasRsi = d.rows.some(r => r.rsi != null);
+  $('sres').innerHTML = (hasRsi && !words.length && !g ? '<h3>RSI signals (daily RSI 14)</h3>' + rl('rsi30', '📉 Crossed below 30') + rl('rsi50', '📈 Crossed above 50') : '') +
+    `<h3>${rows.length} scanned ${rows.length == 1 ? 'stock matches' : 'stocks match'}</h3>` +
     (rows.length ? '<div class="cards">' + rows.slice(0, sShow).map(r =>
       `<button class="card" data-sym="${esc(r.sym)}"><div class="r"><b>${esc(r.sym)}${r.defence ? ' 🛡' : ''}${r.pick ? tag('BREAKOUT') : ''}</b><b>₹${f(r.price)}</b></div>` +
       `<div>${esc(r.name)}</div><div>${r.patterns.length ? esc(r.patterns.map(x => x.name).join(' + ')) : 'No fresh breakout'}</div>` +
-      `<div>Trend ${r.score}/6${r.rs == null ? '' : ` · vs NIFTY 6m <span class="${pc(r.rs)}">${r.rs >= 0 ? '+' : ''}${f(r.rs, 0)}%</span>`}</div></button>`).join('') + '</div>'
+      `<div>Trend ${r.score}/6${r.rs == null ? '' : ` · vs NIFTY 6m <span class="${pc(r.rs)}">${r.rs >= 0 ? '+' : ''}${f(r.rs, 0)}%</span>`}${r.rsi == null ? '' : ` · RSI ${f(r.rsi, 0)}`}</div>` +
+      (r.rsi30 || r.rsi50 ? `<div class="mu">${esc([r.rsi30 && 'below 30: ' + r.rsi30.status, r.rsi50 && 'above 50: ' + r.rsi50.status].filter(Boolean).join(' · '))}</div>` : '') + `</button>`).join('') + '</div>'
       : '<div class="mu">Nothing matches. Try clearing a filter.</div>') +
     (rows.length > sShow ? `<p><button class="btn more" id="smore">Show more (${rows.length - sShow})</button></p>` : '');
 }

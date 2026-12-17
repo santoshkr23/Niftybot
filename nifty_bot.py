@@ -5024,6 +5024,7 @@ HELP = ("🤖 <b>Commands</b>\n"
         "/liveoff - switch live trading off; /exitall - sell every live position (owner only)\n"
         "/stocks - NIFTY 200 long-term chart setups\n"
         "/defence - all defence stocks\n"
+        "/rsi - stocks whose daily RSI crossed below 30 or above 50, and what they did since\n"
         "/stock HAL or /stock tata motors - any NSE share with its daily chart\n"
         "/options - stock option ideas (paper test)\n"
         "/optresults - results of those ideas so far\n"
@@ -5051,6 +5052,8 @@ def stock_command(cmd, text, chat=None):
         tg_text(STOCKS.stocks_msg(), chat)
     elif cmd in ("defence", "defense"):
         tg_text(STOCKS.defence_msg(), chat)
+    elif cmd == "rsi":
+        tg_text(STOCKS.rsi_msg(), chat)
     else:
         q = " ".join(text.strip().split()[1:])
         if not q:
@@ -5084,7 +5087,7 @@ def handle_command(text, chat=None):
         premarket_report(chat)
     elif cmd == "status":
         tg_text(summary_message(), chat)
-    elif cmd in ("stocks", "defence", "defense", "stock"):
+    elif cmd in ("stocks", "defence", "defense", "stock", "rsi"):
         stock_command(cmd, text, chat)
     elif cmd in ("options", "optresults"):
         tg_text("Stock option ideas are off (OPT_SCAN=0)." if not OPTIONS else

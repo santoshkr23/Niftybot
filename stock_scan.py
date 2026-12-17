@@ -181,6 +181,59 @@ def sma(x, n, end=None):
     return sum(x[end - n:end]) / n if end >= n else None
 
 
+def rsi_series(c, n=14):
+    """Wilder RSI for every close (None until there are n changes)."""
+    out = [None] * len(c)
+    if len(c) <= n:
+        return out
+    ch = [c[i] - c[i - 1] for i in range(1, len(c))]
+    up = sum(max(x, 0) for x in ch[:n]) / n
+    dn = sum(max(-x, 0) for x in ch[:n]) / n
+    for i in range(n, len(ch) + 1):
+        if i > n:
+            x = ch[i - 1]
+            up, dn = (up * (n - 1) + max(x, 0)) / n, (dn * (n - 1) + max(-x, 0)) / n
+        out[i] = 100.0 if dn == 0 else 100 - 100 / (1 + up / dn)
+    return out
+
+
+RSI_LOOK30 = 10      # a cross below 30 is listed for this many sessions (also after RSI is back above 30)
+RSI_LOOK50 = 5       # a cross above 50 is listed for this many sessions
+
+
+def rsi_info(b):
+    """Daily RSI(14), plus a recent cross below 30 or above 50 with what has happened since."""
+    c = [x["c"] for x in b]
+    r = rsi_series(c)
+    if len(r) < 3 or r[-1] is None or r[-2] is None:
+        return {}
+    now, prev = r[-1], r[-2]
+    out = {"rsi": round(now, 1), "rsi_prev": round(prev, 1), "rsi30": None, "rsi50": None}
+    for k in range(1, min(RSI_LOOK30, len(r) - 1) + 1):          # newest cross below 30
+        i = len(r) - k
+        if r[i] is not None and r[i - 1] is not None and r[i] < 30 <= r[i - 1]:
+            ago = k - 1
+            low = min(r[i:])
+            if now < 30:
+                st = "below 30, still falling" if now < prev else "below 30, turning up"
+            else:
+                st = "back above 30: bounce started"
+            out["rsi30"] = {"ago": ago, "date": b[i]["t"].isoformat(), "px": c[i], "chg": (c[-1] / c[i] - 1) * 100,
+                            "low": round(low, 1), "status": st, "up": now >= 30 or now >= prev}
+            break
+    if out["rsi30"] is None and now < 30:                        # below 30 for longer than the look-back
+        out["rsi30"] = {"ago": None, "date": None, "px": None, "chg": None, "low": round(now, 1),
+                        "status": "below 30 for a while, " + ("still falling" if now < prev else "turning up"), "up": now >= prev}
+    for k in range(1, min(RSI_LOOK50, len(r) - 1) + 1):          # newest cross above 50
+        i = len(r) - k
+        if r[i] is not None and r[i - 1] is not None and r[i] > 50 >= r[i - 1]:
+            st = ("holding above 50, rising" if now >= prev else "holding above 50, slowing") if now > 50 else "fell back under 50"
+            out["rsi50"] = {"ago": k - 1, "date": b[i]["t"].isoformat(), "px": c[i], "chg": (c[-1] / c[i] - 1) * 100,
+                            "status": st, "up": now > 50}
+            break
+    return out
+
+
 def pivots(b, key, upto):
     """Swing points confirmed before index `upto`."""
     out = []
@@ -287,7 +340,7 @@ def check(b, idx=None):
             "level": max(p[1] for p in pats) if pats else None, "support": min(x["l"] for x in b[-20:]),
             "s50": s50, "s200": s200, "hi52": hi52, "lo52": min(x["l"] for x in b[-252:]), **emas(c), "rs": rs, "vol": vol,
             "yes": [k for k, v in tests.items() if v], "no": [k for k, v in tests.items() if not v],
-            "pick": bool(pats) and sum(tests.values()) >= MIN_SCORE}
+            "pick": bool(pats) and sum(tests.values()) >= MIN_SCORE, **rsi_info(b)}
 
 
 # ------------------------------------------------------------ scanner + messages
@@ -512,8 +565,38 @@ class StockScanner:
             f"₹{r['price']:,.2f} on {r['date']}   Trend {r['score']}/6",
             "⚠️ No recent price, so patterns were not checked" if r.get("stale") else pats,
             f"50-day avg ₹{r['s50']:,.2f} | 200-day avg ₹{r['s200']:,.2f}",
-            f"52-week high ₹{r['hi52']:,.2f} | 20-day low ₹{r['support']:,.2f}",
+ f"52-week high ₹{r['hi52']:,.2f} | 20-day low ₹{r['support']:,.2f}",
+            *([f"RSI {r['rsi']:.0f}" + "".join(f" | {'below 30' if k == 'rsi30' else 'above 50'}: {r[k]['status']}" for k in ('rsi30', 'rsi50') if r.get(k))]
+              if r.get("rsi") is not None else []),
             "✅ " + (", ".join(r["yes"]) or "none"), "❌ " + (", ".join(r["no"]) or "none"), NOTE])
+
+    @staticmethod
+    def rsi_line(sym, r, key):
+        x = r[key]
+        when = "" if x["ago"] is None else ("today" if x["ago"] == 0 else f"{x['ago']} day{'s' if x['ago'] > 1 else ''} ago")
+        since = "" if x["chg"] is None else f" | price since then {x['chg']:+.1f}%"
+        trend = "above" if r["price"] > r["s200"] else "below"
+        return (f"{'🟢' if x['up'] else '🔴'} <b>{esc(sym)}</b> ₹{r['price']:,.2f}{' 🛡' if r.get('defence') else ''}  RSI {r['rsi']:.0f}"
+                f"\n{'Crossed ' + ('below 30' if key == 'rsi30' else 'above 50') + ' ' + when + ': ' if when else ''}{x['status']}{since}"
+                f"\nPrice {trend} the 200-day avg | trend {r['score']}/6")
+
+    def rsi_lists(self):
+        rows = self.state["rows"].items()
+        low = sorted([(s, r) for s, r in rows if r.get("rsi30")], key=lambda x: (not x[1]["rsi30"]["up"], x[1]["rsi"]))
+        up = sorted([(s, r) for s, r in rows if r.get("rsi50")], key=lambda x: (not x[1]["rsi50"]["up"], -x[1]["score"], -x[1]["rsi"]))
+        return low, up
+
+    def rsi_msg(self):
+        if not self.state["rows"]:
+            return self.none_yet()
+        if not any("rsi" in r for r in self.state["rows"].values()):
+            return "RSI is added from the next stock scan (after the market closes)."
+        low, up = self.rsi_lists()
+        out = [f"📉 <b>RSI crossed below 30</b> (last {RSI_LOOK30} days, {self.state['date']}): {len(low)}"]
+        out += [self.rsi_line(s, r, "rsi30") for s, r in low[:self.top]] or ["None"]
+        out += [f"📈 <b>RSI crossed above 50</b> (last {RSI_LOOK50} days): {len(up)}"]
+        out += [self.rsi_line(s, r, "rsi50") for s, r in up[:self.top]] or ["None"]
+        return "\n\n".join(out + ["Daily RSI(14), NIFTY 200 + defence. 🟢 = turning the right way. Details: /stock SYMBOL", NOTE])
 
     def chart(self, sym):
         """Daily chart PNG for any NSE share (None = unknown symbol)."""
@@ -567,7 +650,7 @@ class StockScanner:
         """One stock for the dashboard."""
         keep = ("name", "price", "date", "score", "level", "support", "s50", "s200", "hi52", "rs", "yes", "no",
                 "pick", "defence", "n200")
-        more = ("lo52", "e50", "e100", "e200")              # missing in scans saved by older versions
+        more = ("lo52", "e50", "e100", "e200", "rsi", "rsi_prev", "rsi30", "rsi50")   # missing in scans saved by older versions
         return dict({k: r[k] for k in keep}, **{k: r.get(k) for k in more}, sym=sym, stale=r.get("stale", False),
                     patterns=[{"name": n, "level": lv} for n, lv in r["patterns"]])
 

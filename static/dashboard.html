@@ -684,6 +684,12 @@ async function loadLive(force){
     const R = d.results || {}, all = Object.values(R), sum = k => all.reduce((a, r) => a + r[k], 0), N = sum('n');
     h += '<div class="tiles">' + tile(`Today (${d.today.trades})`, rs(d.today.pnl), pc(d.today.pnl)) + tile(`All real trades (${N})`, rs(sum('pnl')), pc(sum('pnl'))) +
       tile('Win rate', N ? f(100 * sum('wins') / N, 0) + '%' : '-') + tile('Open now', d.open.length) + '</div>';
+    const LN = {NIFTY: 'NIFTY', BANKNIFTY: 'BANKNIFTY', FINNIFTY: 'FINNIFTY', SENSEX: 'SENSEX', CRUDEOIL: 'CRUDE'};
+    h += '<h3>Lots per index</h3><p class="mu">Lots for each real order. <b>0 = blocked</b>: no real money on that index, its paper trades go on. ' +
+      'If the account is short, the bot buys fewer lots.</p><div class="tw"><table class="stt"><tr><th>Index</th><th>Real lots</th></tr>' +
+      Object.entries(d.lots || {}).map(([s, n]) => `<tr class="${n ? '' : 'dim'}"><td><b>${esc(LN[s] || s)}</b>${s === 'CRUDEOIL' && !d.mcx ? '<br><span class="mu">also off by LIVE_MCX=0</span>' : ''}</td>` +
+        `<td><button class="btn gray" data-llots="${esc(s)}" data-n="${n - 1}" ${n ? '' : 'disabled'}>−</button> <b class="${n ? 'dn' : 'mu'}">${n ? n + ' lot' + (n > 1 ? 's' : '') : 'BLOCKED'}</b> ` +
+        `<button class="btn gray" data-llots="${esc(s)}" data-n="${n + 1}" ${n >= d.max_lots ? 'disabled' : ''}>+</button></td></tr>`).join('') + '</table></div>';
     h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
       '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
         const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
@@ -707,6 +713,17 @@ async function loadLive(force){
 }
 setInterval(loadLive, 2000);
 $('live').addEventListener('click', async e => {
+  const ll = e.target.closest('[data-llots]');
+  if (ll) {
+    const sym = ll.dataset.llots, n = +ll.dataset.n;
+    if (n > 0 && prompt(`REAL MONEY. ${sym}: ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`) !== 'LIVE') return;
+    if (n === 0 && !confirm(`Block real money for ${sym}?\n\nIts paper trades go on. An open real trade is still sold by the bot.`)) return;
+    ll.disabled = true;
+    try { await post('/api/live/lots', {sym, n, confirm: n > 0 ? 'LIVE' : ''}); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { loadLive(true); }
+    return;
+  }
   const lb = e.target.closest('[data-lstrat]');
   if (lb) {
     const n = +lb.dataset.lstrat, on = lb.getAttribute('aria-pressed') !== 'true';

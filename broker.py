@@ -21,12 +21,14 @@ import threading
 import time
 
 import requests
-import urllib3.util.connection as _u3
-
 # Brokers only accept orders from the static IP you registered (an IPv4 number). Many VPS also have IPv6, and
 # then requests may leave over IPv6 and the broker answers "Invalid IP". So connect over IPv4 only (FORCE_IPV4=0 turns it off).
 if os.environ.get("FORCE_IPV4", "1") != "0":
-    _u3.allowed_gai_family = lambda: socket.AF_INET
+    try:
+        import urllib3.util.connection as _u3
+        _u3.allowed_gai_family = lambda: socket.AF_INET
+    except Exception as _e:  # noqa  # never stop the bot over this
+        logging.getLogger(__name__).warning("could not force IPv4: %s", _e)
 
 log = logging.getLogger("nifty")
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
@@ -50,6 +52,8 @@ def round_tick(px, tick, up):
 
 LIVE_CAN = (1, 2, 5, 6, 7, 9, 10, 11, 12)      # strategies that may trade real money: they BUY options on an index.
 # Not S3 (MCX crude / gold) and not S8 (sells options: big margin, unlimited loss).
+LIVE_MAX_LOTS = 10               # most lots per real order that the Live page allows
+LOTS_OFF = "real money is blocked for this index (0 lots on the Live page)"
 LIVE_START = (2, 6)              # the ones that do until you change it on the dashboard
 
 
@@ -259,9 +263,12 @@ class Dhan:
                               sure=400 <= r.status_code < 500)
         return d
 
-    def check(self):
+    def cash(self):
         d = self.call("GET", "/fundlimit")
-        return f"available ₹{float(d.get('availabelBalance') or d.get('availableBalance') or 0):,.0f}"
+        return float(d.get('availabelBalance') or d.get('availableBalance') or 0)
+
+    def check(self):
+        return f"available ₹{self.cash():,.0f}"
 
     def ltp(self, inst):
         d = self.call("POST", "/marketfeed/ltp", json={inst["exchange"]: [int(inst["key"])]})
@@ -357,9 +364,12 @@ class Kite:
             raise BrokerError(f"Zerodha {r.status_code}: {d.get('message') or r.text[:150]}", sure=400 <= r.status_code < 500)
         return d.get("data")
 
-    def check(self):
+    def cash(self):
         d = self.call("GET", "/user/margins")
-        return f"available ₹{float(((d or {}).get('equity') or {}).get('net') or 0):,.0f}"
+        return float(((d or {}).get('equity') or {}).get('net') or 0)
+
+    def check(self):
+        return f"available ₹{self.cash():,.0f}"
 
     def ltp(self, inst):
         k = f"{inst['exchange']}:{inst['key']}"
@@ -515,6 +525,29 @@ class LiveDesk:
         v = self.state.get("strats")
         return sorted(n for n in (LIVE_START if v is None else v) if n in LIVE_CAN)
 
+    def lots(self):
+        """Lots per index for real orders. 0 = no real money on that index (its paper trades go on).
+        Set on the Live page; until then LIVE_LOTS_<SYMBOL> or LIVE_LOTS from nifty-bot.env."""
+        v = self.state.get("lots") or {}
+        out = {}
+        for sym in KITE_EXCH:
+            n = v.get(sym)
+            if not isinstance(n, int) or isinstance(n, bool):
+                n = int(self.cfg.get(f"LIVE_LOTS_{sym}", self.cfg.get("LIVE_LOTS", 1)))
+            out[sym] = max(0, min(LIVE_MAX_LOTS, n))
+        return out
+
+    def set_lots(self, sym, n, who="dashboard"):
+        if sym not in KITE_EXCH:
+            raise BrokerError(f"{sym} can't trade real money")
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= LIVE_MAX_LOTS:
+            raise BrokerError(f"Lots must be 0 to {LIVE_MAX_LOTS}")
+        with self.lock:
+            self.state["lots"] = dict(self.lots(), **{sym: n})
+            self.save()
+        self.note(f"🔴 {sym}: " + (f"real orders now {n} lot{'s' if n > 1 else ''}" if n else "real money BLOCKED (paper goes on)")
+                  + f" ({who})")
+
     def set_strat(self, n, on, who="dashboard"):
         if n not in LIVE_CAN:
             raise BrokerError(f"Strategy {n} can't trade real money")
@@ -581,6 +614,8 @@ class LiveDesk:
             return "live trading is off"
         if bot_name not in KITE_EXCH:
             return f"live trading is not set up for {bot_name} (paper only)"
+        if not self.lots().get(bot_name):
+            return LOTS_OFF
         if bot_name == "CRUDEOIL" and not c.get("LIVE_MCX"):
             return "live crude is off (LIVE_MCX=0)"
         if self.active(bot_name):
@@ -602,7 +637,7 @@ class LiveDesk:
             return
         why = self.blocked(bot.name)
         if why:
-            if why != "live trading is off":
+            if why not in ("live trading is off", LOTS_OFF):
                 self.note(f"LIVE: S{n} {bot.name} {tr['side']} not placed: {why}")
             return
         sig = {"sym": bot.name, "pkey": getattr(bot, "pkey", bot.name), "strat": n, "side": tr["side"], "t": tr["t"].isoformat(), "spot": tr["entry"], "sl": tr["sl"],
@@ -781,8 +816,21 @@ class LiveDesk:
         ltp = self.broker.ltp(inst)
         if ltp <= 0:
             raise BrokerError("no price for the option")
-        qty = int(c["LIVE_LOTS"]) * inst["lot"]
+        lots = self.lots().get(sig["sym"], 0)
         price = round_tick(ltp * (1 + c["LIVE_SLIP_PCT"] / 100), inst["tick"], up=True)
+        if lots > 1:            # fewer lots when the money in the account isn't enough for all of them
+            try:
+                cash = self.broker.cash()
+            except Exception as e:  # noqa
+                cash = None
+                log.warning("LIVE: funds check failed: %s", e)
+            if cash is not None and price * inst["lot"] * lots > cash:
+                fit = max(1, int(cash // (price * inst["lot"])))
+                if fit < lots:
+                    self.note(f"LIVE: {sig['sym']} {fit} lot instead of {lots}: {lots} lots cost ₹{price * inst['lot'] * lots:,.0f}, "
+                              f"the account has ₹{cash:,.0f}")
+                    lots = fit
+        qty = lots * inst["lot"]
         if price * qty > c["LIVE_MAX_ORDER_RS"]:
             self.note(f"LIVE: {sig['sym']} not placed: ₹{price * qty:,.0f} is above LIVE_MAX_ORDER_RS ₹{c['LIVE_MAX_ORDER_RS']:,.0f}")
             return
@@ -1127,7 +1175,7 @@ class LiveDesk:
         pend = s["pending"]
         if pend and now_ist() > dt.datetime.fromisoformat(pend["until"]):
             pend = None
-        return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "can": list(LIVE_CAN), "results": self.results(),
+        return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "lots": self.lots(), "max_lots": LIVE_MAX_LOTS, "can": list(LIVE_CAN), "results": self.results(),
                 "pending": pend, "open": [p for p in s["positions"] if p["status"] in ("open", "entering")],
                 "token_until": self.broker.until.isoformat() if getattr(self.broker, "until", None) else None,
                 "client": mask(getattr(self.broker, "cid", "")), "keys_from": self.keys_from,

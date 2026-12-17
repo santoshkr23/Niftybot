@@ -14,7 +14,7 @@ a chart picture and shows a TradingView-style web dashboard.
   R2 / 20-day high, below S1 next S2 / 20-day low. Then the global prices and the headlines. A rough read, not a forecast.
 - **ITM strikes**: options are bought `ITM_STEPS` strikes in the money (1 = one strike: CE below spot, PE above), also for
   live orders. Paper estimates use `ITM_DELTA`. Option selling (Strategy 8) stays ATM.
-- **Lots**: `LOTS=3` and `LOTS_BY` 3 for every symbol (paper and alerts). Live orders still use `LIVE_LOTS`.
+- **Lots**: `LOTS=3` and `LOTS_BY` 3 for every symbol (paper and alerts). Live orders use the **Lots per index** box on the Live page (0 = no real money on that index; fewer lots if the account is short), or `LIVE_LOTS_NIFTY=2`-style lines / `LIVE_LOTS` until it is set there.
 - **Paused symbols**: `PAUSE_SYMBOLS=FINNIFTY:2026-12-17,SENSEX:2026-12-17` = no new trades on them until that date.
 - **Day limits**: Rs 10,000 loss or Rs 10,000 profit (all symbols together, MCX included) = no new trades that day.
   Change them in the dashboard (Intraday tab, *Day limits*); saved in `limits.json`, which wins over `nifty-bot.env`.

@@ -153,6 +153,8 @@ CFG = {
     "DHAN_CLIENT_ID": E("DHAN_CLIENT_ID", ""), "DHAN_ACCESS_TOKEN": E("DHAN_ACCESS_TOKEN", ""),
     "KITE_API_KEY": E("KITE_API_KEY", ""), "KITE_API_SECRET": E("KITE_API_SECRET", ""),
     "LIVE_LOTS": int(E("LIVE_LOTS", "1")),
+    # lots per index, e.g. LIVE_LOTS_NIFTY=2, LIVE_LOTS_SENSEX=0 (0 = no real money there). The Live page wins over these.
+    **{f"LIVE_LOTS_{s}": int(E(f"LIVE_LOTS_{s}")) for s in ("NIFTY", "BANKNIFTY", "FINNIFTY", "SENSEX", "CRUDEOIL") if E(f"LIVE_LOTS_{s}", "").strip()},
     "LIVE_SLIP_PCT": float(E("LIVE_SLIP_PCT", "2")),        # limit price this far past the latest price
     "LIVE_FILL_SECONDS": int(E("LIVE_FILL_SECONDS", "15")), # then the rest is cancelled
     "LIVE_EXIT_TRIES": int(E("LIVE_EXIT_TRIES", "3")),
@@ -5758,6 +5760,17 @@ def start_web():
             if on and b.get("confirm") != "LIVE":
                 raise broker.BrokerError("Not confirmed")
             LIVE.set_strat(n, on)
+        return live_do(go)
+
+    @app.route("/api/live/lots", methods=["POST"])
+    def live_lots():
+        def go(b):
+            sym, n = b.get("sym"), b.get("n")
+            if not isinstance(sym, str) or isinstance(n, bool) or not isinstance(n, int):
+                raise broker.BrokerError("bad request")
+            if n > 0 and b.get("confirm") != "LIVE":
+                raise broker.BrokerError("Not confirmed")
+            LIVE.set_lots(sym, n)
         return live_do(go)
 
     @app.route("/api/live/place", methods=["POST"])

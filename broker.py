@@ -52,6 +52,7 @@ def round_tick(px, tick, up):
 
 LIVE_CAN = (1, 2, 5, 6, 7, 9, 10, 11, 12)      # strategies that may trade real money: they BUY options on an index.
 # Not S3 (MCX crude / gold) and not S8 (sells options: big margin, unlimited loss).
+LIVE_FUND_BUFFER = 0.03          # share of the account kept free for charges when sizing an order
 LIVE_MAX_LOTS = 10               # most lots per real order that the Live page allows
 LOTS_OFF = "real money is blocked for this index (0 lots on the Live page)"
 # real-money day limits that can be changed on the Live page (they win over nifty-bot.env)
@@ -849,32 +850,11 @@ class LiveDesk:
         if why:
             self.note(f"LIVE: {sig['sym']} not placed: {why}")
             return
-        n = now_ist()
-        inst = pick_contract(self.inst.load().get(sig["sym"], []), sig["spot"], sig["side"], n.date(), n.time(),
-                             itm=int(self.cfg.get("ITM_STEPS", 0) or 0))
-        if not inst:
-            raise BrokerError(f"no {sig['sym']} {sig['side']} contract found")
-        ltp = self.broker.ltp(inst)
-        if ltp <= 0:
-            raise BrokerError("no price for the option")
-        lots = self.lots().get(sig["sym"], 0)
-        price = round_tick(ltp * (1 + c["LIVE_SLIP_PCT"] / 100), inst["tick"], up=True)
-        if lots > 1:            # fewer lots when the money in the account isn't enough for all of them
-            try:
-                cash = self.broker.cash()
-            except Exception as e:  # noqa
-                cash = None
-                log.warning("LIVE: funds check failed: %s", e)
-            if cash is not None and price * inst["lot"] * lots > cash:
-                fit = max(1, int(cash // (price * inst["lot"])))
-                if fit < lots:
-                    self.note(f"LIVE: {sig['sym']} {fit} lot instead of {lots}: {lots} lots cost ₹{price * inst['lot'] * lots:,.0f}, "
-                              f"the account has ₹{cash:,.0f}")
-                    lots = fit
-        qty = lots * inst["lot"]
-        if price * qty > c["LIVE_MAX_ORDER_RS"]:
-            self.note(f"LIVE: {sig['sym']} not placed: ₹{price * qty:,.0f} is above LIVE_MAX_ORDER_RS ₹{c['LIVE_MAX_ORDER_RS']:,.0f}")
+        got = self.size(sig)
+        if not got:
             return
+        inst, price, lots = got
+        qty = lots * inst["lot"]
         # saved before the order goes out, so a lost reply or a restart can't leave a position nobody watches
         p = {"id": f"{sig['sym']}-{int(time.time() * 1000)}", "sym": sig["sym"], "side": sig["side"],
              "pkey": sig.get("pkey", sig["sym"]), "strat": sig.get("strat", 1),
@@ -900,6 +880,49 @@ class LiveDesk:
             self.ask_exit([p], "The bot's trade closed while buying")
         if p["status"] == "open" and not p.get("want_exit"):
             self.backup(p)
+
+    def size(self, sig):
+        """Contract, limit price and lots that fit the money: the lots set on the Live page, fewer when the account
+        is short, and a cheaper strike (ITM_STEPS in the money, then nearer, down to LIVE_MAX_OTM out of the money)
+        when even 1 lot doesn't fit. None (with a note) when nothing fits."""
+        c, sym, n = self.cfg, sig["sym"], now_ist()
+        want = self.lots().get(sym, 0)
+        rows = self.inst.load().get(sym, [])
+        try:
+            cash = self.broker.cash()
+        except Exception as e:  # noqa
+            cash = None
+            log.warning("LIVE: funds check failed: %s", e)
+        cap = c["LIVE_MAX_ORDER_RS"]
+        budget = min(cap, cash * (1 - LIVE_FUND_BUFFER)) if cash is not None else cap    # a little kept for charges
+        itm = int(c.get("ITM_STEPS", 0) or 0)
+        steps = list(range(itm, -int(c.get("LIVE_MAX_OTM", 1)) - 1, -1)) if c.get("LIVE_FIT_STRIKE", True) else [itm]
+        first, seen = None, set()
+        for step in steps:
+            inst = pick_contract(rows, sig["spot"], sig["side"], n.date(), n.time(), itm=step)
+            if not inst:
+                raise BrokerError(f"no {sym} {sig['side']} contract found")
+            if inst["key"] in seen:                  # the edge of the strike list
+                continue
+            seen.add(inst["key"])
+            ltp = self.broker.ltp(inst)
+            if ltp <= 0:
+                raise BrokerError("no price for the option")
+            price = round_tick(ltp * (1 + c["LIVE_SLIP_PCT"] / 100), inst["tick"], up=True)
+            one = price * inst["lot"]
+            first = first or (inst, one)
+            fit = min(want, int(budget // one))
+            if fit >= 1:
+                moved = inst["key"] != first[0]["key"]
+                if moved or fit < want:
+                    self.note(f"LIVE: {sym} fitted to the money (₹{budget:,.0f} usable): {fit} lot{'s' if fit > 1 else ''} of {inst['label']}"
+                              + (f" instead of {first[0]['label']}" if moved else "") + (f", not {want}" if fit < want else "")
+                              + f" (₹{one * fit:,.0f})")
+                return inst, price, fit
+        lim = "LIVE_MAX_ORDER_RS" if cash is None or cap <= cash * (1 - LIVE_FUND_BUFFER) else "the money in the account"
+        self.note(f"LIVE: {sym} not placed: 1 lot of {first[0]['label']} costs ₹{first[1]:,.0f}, and even the cheaper strikes "
+                  f"don't fit ₹{budget:,.0f} ({lim}{f' ₹{cap:,.0f}' if lim == 'LIVE_MAX_ORDER_RS' else f' ₹{cash:,.0f}'})")
+        return None
 
     def drop(self, p):
         with self.lock:

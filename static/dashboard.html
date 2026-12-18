@@ -700,7 +700,7 @@ async function loadLive(force){
       tile('Win rate', N ? f(100 * sum('wins') / N, 0) + '%' : '-') + tile('Open now', d.open.length) + '</div>';
     const LN = {NIFTY: 'NIFTY', BANKNIFTY: 'BANKNIFTY', FINNIFTY: 'FINNIFTY', SENSEX: 'SENSEX', CRUDEOIL: 'CRUDE'};
     h += '<h3>Lots per index</h3><p class="mu">Lots for each real order. <b>0 = blocked</b>: no real money on that index, its paper trades go on. ' +
-      'If the account is short, the bot buys fewer lots.</p><div class="tw"><table class="stt"><tr><th>Index</th><th>Real lots</th></tr>' +
+      'These are the most lots per order: if the account is short, the bot buys fewer (never more), and if even 1 lot doesn\'t fit it picks a cheaper strike (ITM, then ATM, then 1 OTM).</p><div class="tw"><table class="stt"><tr><th>Index</th><th>Real lots</th></tr>' +
       Object.entries(d.lots || {}).map(([s, n]) => `<tr class="${n ? '' : 'dim'}"><td><b>${esc(LN[s] || s)}</b>${s === 'CRUDEOIL' && !d.mcx ? '<br><span class="mu">also off by LIVE_MCX=0</span>' : ''}</td>` +
         `<td><button class="btn gray" data-llots="${esc(s)}" data-n="${n - 1}" ${n ? '' : 'disabled'}>−</button> <b class="${n ? 'dn' : 'mu'}">${n ? n + ' lot' + (n > 1 ? 's' : '') : 'BLOCKED'}</b> ` +
         `<button class="btn gray" data-llots="${esc(s)}" data-n="${n + 1}" ${n >= d.max_lots ? 'disabled' : ''}>+</button></td></tr>`).join('') + '</table></div>';

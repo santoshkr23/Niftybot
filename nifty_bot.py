@@ -165,6 +165,9 @@ CFG = {
     "LIVE_MAX_LOSSES_SYM": int(E("LIVE_MAX_LOSSES_SYM", "0")),
     "LIVE_DAY_TARGET": float(E("LIVE_DAY_TARGET", "0")),
     "LIVE_MAX_ORDER_RS": float(E("LIVE_MAX_ORDER_RS", "50000")),
+    # when 1 lot doesn't fit the money, try cheaper strikes: nearer the money, then up to this many out of the money
+    "LIVE_FIT_STRIKE": E("LIVE_FIT_STRIKE", "1") == "1",
+    "LIVE_MAX_OTM": int(E("LIVE_MAX_OTM", "1")),
     "LIVE_CONFIRM_SECONDS": int(E("LIVE_CONFIRM_SECONDS", "120")),
     "LIVE_BACKUP_SL": E("LIVE_BACKUP_SL", "1") == "1",      # a stop-loss order also waits at the broker
     "LIVE_MCX": E("LIVE_MCX", "0") == "1",

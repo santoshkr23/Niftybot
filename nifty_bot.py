@@ -167,6 +167,7 @@ CFG = {
     "LIVE_MAX_ORDER_RS": float(E("LIVE_MAX_ORDER_RS", "50000")),
     # when 1 lot doesn't fit the money, try cheaper strikes: nearer the money, then up to this many out of the money
     "LIVE_FIT_STRIKE": E("LIVE_FIT_STRIKE", "1") == "1",
+    "LIVE_START_TIME": E("LIVE_START_TIME", "10:00"),      # no new real buys before this (the Live page wins); paper goes on
     "LIVE_MAX_OTM": int(E("LIVE_MAX_OTM", "1")),
     "LIVE_CONFIRM_SECONDS": int(E("LIVE_CONFIRM_SECONDS", "120")),
     "LIVE_BACKUP_SL": E("LIVE_BACKUP_SL", "1") == "1",      # a stop-loss order also waits at the broker
@@ -5778,7 +5779,7 @@ def start_web():
             k, v = b.get("key"), b.get("value")
             if not isinstance(k, str):
                 raise broker.BrokerError("bad request")
-            LIVE.set_limit(k, v)
+            LIVE.set_start(v) if k == "start" else LIVE.set_limit(k, v)
         return live_do(go)
 
     @app.route("/api/live/lots", methods=["POST"])

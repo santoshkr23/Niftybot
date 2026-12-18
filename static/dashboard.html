@@ -707,6 +707,7 @@ async function loadLive(force){
     if (d.limits) h += '<h3>Day limits <span class="mu">real money, all symbols together. When one is hit, no new real trades today; open trades still exit. 0 = off.</span></h3>' +
       (d.sym_stops && Object.keys(d.sym_stops).length ? `<p class="or">${Object.values(d.sym_stops).map(esc).join(' · ')}</p>` : '') + '<div class="lim">' + d.limits.map(x =>
         `<label>${esc(x.label)}<input type="number" inputmode="numeric" min="${x.min}" max="${x.max}" step="1" data-llim="${esc(x.key)}" value="${Math.round(x.value)}"></label>`).join('') +
+      (d.start ? `<label>No new real buys before (IST)<input type="time" min="09:15" max="15:00" data-llim="start" value="${esc(d.start)}"></label>` : '') +
       `</div><div class="row"><button class="btn" data-live="limits">Save limits</button><span class="mu">Today: <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b> · ${d.today.trades} real trades · ${d.today.losses} losing` +
       `${d.day_stop ? ` · <b class="or">stopped: ${esc(d.day_stop)}</b>` : ''}</span></div>`;
     h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
@@ -758,13 +759,13 @@ $('live').addEventListener('click', async e => {
   const b = e.target.closest('[data-live]');
   if (!b || b.disabled) return;
   if (b.dataset.live === 'limits') {
-    const v = [...$('live').querySelectorAll('input[data-llim]')].filter(i => +i.value !== +i.defaultValue).map(i => [i.dataset.llim, +i.value]);
+    const v = [...$('live').querySelectorAll('input[data-llim]')].filter(i => i.value !== i.defaultValue).map(i => [i.dataset.llim, i.type === 'time' ? i.value : +i.value]);
     if (!v.length) return alert('Nothing changed.');
-    if (v.some(([, x]) => !Number.isFinite(x) || x < 0)) return alert('Use numbers, 0 or more.');
+    if (v.some(([k, x]) => k !== 'start' && (!Number.isFinite(x) || x < 0))) return alert('Use numbers, 0 or more.');
     const lab = Object.fromEntries([...$('live').querySelectorAll('input[data-llim]')].map(i => [i.dataset.llim, i.parentElement.firstChild.textContent]));
-    if (!confirm('Save real money day limits?\n\n' + v.map(([k, x]) => lab[k] + ': ' + (x ? x.toLocaleString('en-IN') : 'OFF')).join('\n'))) return;
+    if (!confirm('Save real money day limits?\n\n' + v.map(([k, x]) => lab[k] + ': ' + (k === 'start' ? x : x ? x.toLocaleString('en-IN') : 'OFF')).join('\n'))) return;
     b.disabled = true;
-    try { for (const [key, value] of v) await post('/api/live/limit', {key, value: Math.round(value)}); }
+    try { for (const [key, value] of v) await post('/api/live/limit', {key, value: key === 'start' ? value : Math.round(value)}); }
     catch (err) { if (err.message != 'login') alert(err.message); }
     finally { b.disabled = false; lvHtml = ''; loadLive(true); }
     return;

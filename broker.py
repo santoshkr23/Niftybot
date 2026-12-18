@@ -61,6 +61,7 @@ LIVE_LIMITS = {"LIVE_MAX_LOSS_DAY": ("Max loss a day (₹, all symbols)", 0, 10_
                "LIVE_MAX_LOSSES_SYM": ("Max losing trades a day (per symbol)", 0, 50),
                "LIVE_DAY_TARGET": ("Day profit target (₹, stop after it)", 0, 10_000_000),
                "LIVE_MAX_TRADES_DAY": ("Max real trades a day", 0, 100)}
+TOO_EARLY = "no new real buys before"
 LIVE_START = (2, 6)              # the ones that do until you change it on the dashboard
 
 
@@ -572,6 +573,26 @@ class LiveDesk:
         lab = LIVE_LIMITS[k][0]
         self.note(f"🔴 Real money: {lab} is now " + ("off" if not v else f"₹{v:,}" if "₹" in lab else str(v)) + f" ({who})")
 
+    def start_time(self):
+        """No new real buys before this time (set on the Live page, else LIVE_START_TIME)."""
+        for v in ((self.state.get("limits") or {}).get("start"), self.cfg.get("LIVE_START_TIME"), "10:00"):
+            try:
+                return dt.time.fromisoformat(v)
+            except (TypeError, ValueError):
+                continue
+
+    def set_start(self, v, who="dashboard"):
+        try:
+            t = dt.time.fromisoformat(v) if isinstance(v, str) and len(v) == 5 else None
+        except ValueError:
+            t = None
+        if t is None or not dt.time(9, 15) <= t <= dt.time(15, 0):
+            raise BrokerError("Start time: use 09:15 to 15:00, like 10:00")
+        with self.lock:
+            self.state["limits"] = dict(self.state.get("limits") or {}, start=f"{t:%H:%M}")
+            self.save()
+        self.note(f"🔴 Real money: no new buys before {t:%H:%M} ({who})")
+
     def day_stop(self, sym=None):
         """Why real trading is stopped for the rest of today by a day limit (all symbols, or this one), or None."""
         t, L = self.today_stats(), self.limit
@@ -659,6 +680,9 @@ class LiveDesk:
             return f"live trading is not set up for {bot_name} (paper only)"
         if not self.lots().get(bot_name):
             return LOTS_OFF
+        start = self.start_time()
+        if now_ist().time() < start:
+            return f"{TOO_EARLY} {start:%H:%M} (Live page)"
         if bot_name == "CRUDEOIL" and not c.get("LIVE_MCX"):
             return "live crude is off (LIVE_MCX=0)"
         if self.active(bot_name):
@@ -679,7 +703,7 @@ class LiveDesk:
             return
         why = self.blocked(bot.name)
         if why:
-            if why not in ("live trading is off", LOTS_OFF):
+            if why not in ("live trading is off", LOTS_OFF) and not why.startswith(TOO_EARLY):
                 self.note(f"LIVE: S{n} {bot.name} {tr['side']} not placed: {why}")
             return
         sig = {"sym": bot.name, "pkey": getattr(bot, "pkey", bot.name), "strat": n, "side": tr["side"], "t": tr["t"].isoformat(), "spot": tr["entry"], "sl": tr["sl"],
@@ -1241,7 +1265,7 @@ class LiveDesk:
             pend = None
         return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "lots": self.lots(), "max_lots": LIVE_MAX_LOTS,
                 "limits": [{"key": k, "label": lab, "min": lo, "max": hi, "value": self.limit(k)} for k, (lab, lo, hi) in LIVE_LIMITS.items()],
-                "day_stop": self.day_stop(), "sym_stops": {s: self.day_stop(s) for s in KITE_EXCH if self.day_stop(s) and not self.day_stop()}, "can": list(LIVE_CAN), "results": self.results(),
+                "day_stop": self.day_stop(), "start": f"{self.start_time():%H:%M}", "sym_stops": {s: self.day_stop(s) for s in KITE_EXCH if self.day_stop(s) and not self.day_stop()}, "can": list(LIVE_CAN), "results": self.results(),
                 "pending": pend, "open": [p for p in s["positions"] if p["status"] in ("open", "entering")],
                 "token_until": self.broker.until.isoformat() if getattr(self.broker, "until", None) else None,
                 "client": mask(getattr(self.broker, "cid", "")), "keys_from": self.keys_from,

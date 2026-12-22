@@ -424,7 +424,7 @@ other side of the range).
 From the Backtested by Groww video "Opening Range Breakout Strategy Backtested on Nifty" (ORB part 1: 1,668 NIFTY
 sessions, Jan 2020 - Sep 2026, spot points before costs). The range is the high / low of the first 5 / 30 / 60 minutes
 from 09:15. Signals are 1-minute closes (5-minute closes until live ticks arrive). The stop is the other side of the
-range and needs a 1-minute close past it. No target, no trailing: out at square-off. One trade a day each. Each is the
+range and needs a 1-minute close past it. No target: out at square-off. One trade a day each. Each is the
 filtered setup the video picked for its range length:
 
 | | Setup | Filter | Video result |
@@ -434,4 +434,13 @@ filtered setup the video picked for its range length:
 | S12 | 5-min reversal: break, back inside, close past the other side (trade that way) | entry before 12:00 | 599 trades, about 5,424 points |
 
 Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (NIFTY), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
+
+**Blocks** (dashboard, Intraday page; saved in `pause.json`, they survive restarts): **Block an index** stops every strategy on
+that index. The small index buttons under each strategy block only that pair, for example S2 on NIFTY. Both stop new paper and
+real trades; open trades still exit, and trades you buy by hand are not blocked by a strategy block.
+
+**SL lock** (S10 and S11, not from the video; paper and real money): once a trade is up `SL_LOCK_AT` (Rs 2,500) a lot, its
+stop moves past the entry to lock `SL_LOCK_KEEP` (Rs 250) a lot, and from then on a touch sells it. The amounts are
+estimates (spot points x `DELTA` x lot size). Change them on the Paper or Live page (saved in `sl_lock.json`, which wins
+over `nifty-bot.env`); 0 = off. The backup stop at the broker stays where it was. `SL_LOCK_STRATS=10,11` picks the strategies.
 

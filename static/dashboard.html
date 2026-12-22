@@ -212,10 +212,12 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 #ptr .ctl .btn.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}
 #ptr :is(button,input):focus-visible{outline:2px solid #82b1ff;outline-offset:1px}
 #limits .lim,#live .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
+.blk{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.blk .btn{font-size:12px;background:#1c2130;border:1px solid #3a4150}.blk .btn.no{background:#b71c1c;border-color:#b71c1c;color:#fff}
 #limits label,#live .lim label{display:block;color:var(--mu);font-size:12px}
 #limits input,#live .lim input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
 #limits input:focus,#live .lim input:focus{outline:2px solid var(--acc);border-color:transparent}
-#limits .btn,#live [data-live=limits]{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;min-height:42px;font-weight:700;padding:8px 18px}
+#limits .btn,#live [data-live=limits],#live [data-locksave]{background:linear-gradient(135deg,var(--acc),var(--acc2));color:#fff;min-height:42px;font-weight:700;padding:8px 18px}
 #limits .row,#live .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:10px}
 #toasts{position:fixed;right:14px;bottom:14px;z-index:60;display:flex;flex-direction:column;gap:8px;pointer-events:none}
 .toast{pointer-events:auto;min-width:240px;max-width:340px;padding:10px 14px;border-radius:12px;background:rgba(22,26,38,.96);border:1px solid #2c3550;border-left:4px solid var(--acc);
@@ -506,17 +508,19 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>` +
-       `<div class="ctl">${['CRUDEOIL', 'GOLD'].filter(x => ((last && last.symbols) || []).includes(x)).map(x => { const st = ((last && last.sym_stop) || []).includes(x);
-         return `<button class="btn ${st ? 'on' : 'off'}" data-symstop="${x}" data-st="${st ? 1 : ''}">${st ? '▶ Start' : '⏸ Stop'} ${x === 'CRUDEOIL' ? 'crude' : 'gold'}</button>`; }).join('')}` +
-       `<span class="mu" style="align-self:center">${((last && last.sym_stop) || []).length ? 'Stopped: <b class="or">' + last.sym_stop.join(', ') + '</b> · open trades still exit' : 'Crude and gold calls are on'}</span></div>` +
+       `<h3>Block an index <span class="mu" style="font-weight:400">· no new trades there, paper or real. Open trades still exit.</span></h3>` +
+       `<div class="ctl">${((last && last.symbols) || []).map(x => { const st = ((last && last.sym_stop) || []).includes(x);
+         return `<button class="btn ${st ? 'off' : 'on'}" data-symstop="${esc(x)}" data-st="${st ? 1 : ''}" aria-pressed="${st}">${st ? '🚫 ' + esc(x) + ' blocked' : esc(x) + ' on'}</button>`; }).join('')}</div>` +
        `<div class="ctl"><label class="mu" style="align-self:center" for="addamt">Add money</label>` +
        `<input id="addamt" type="number" inputmode="numeric" min="1000" max="10000000" step="1000" value="100000" style="width:9em;min-height:42px">` +
        `<button class="btn" data-ctl="add">💰 Add to paper account</button><span class="mu" style="align-self:center">Capital ₹${f(p.capital, 0)} · trades are kept</span></div>`;
   const sw = (window.stNow && window.stNow.strategies) || {};
   const res = r => r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(r.win_pct, 0)}%</span>` : '<span class="mu">-</span>';
-  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Off = no new entries; open trades still exit. Real money is on the 🔴 Live page.</span></h3>' +
+  const blk = x => x.ready && (x.syms || []).length ? `<div class="blk">${x.syms.map(s => { const b = (x.blocked || []).includes(s);
+    return `<button class="btn ${b ? 'no' : ''}" data-sblk="${x.n}" data-sym="${esc(s)}" data-st="${b ? 1 : ''}" aria-pressed="${b}">${b ? '🚫 ' : ''}${esc(s)}</button>`; }).join('')}</div>` : '';
+  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Tap an index name to block that strategy there (🚫 = blocked, paper and real). Off = no new entries; open trades still exit. Real money is on the 🔴 Live page.</span></h3>' +
     `<div class="tw"><table class="stt"><tr><th>Strategy</th><th>Today</th><th>All paper trades</th><th>Paper &amp; alerts</th></tr>` +
-    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)} ${(sw.live || []).includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
+    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)} ${(sw.live || []).includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}${blk(x)}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
       (x.ready ? `<button class="btn ${x.on ? 'on' : 'off'}" data-strat="${x.n}" title="${x.on ? 'Click to stop new entries from this strategy' : 'Click to start it again'}">${x.on ? 'ON' : 'OFF'}</button>`
                : `<button class="btn" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</td>' +
       '</tr>').join('') +
@@ -669,6 +673,24 @@ $('bPause').onclick = async () => {
   finally { pauseBusy = false; }
 };
 
+// ---- SL lock: the same two boxes on the Live and Paper pages (one setting for both)
+const lockBox = (x, lots) => !x ? '' : `<h3>SL lock <span class="mu">${esc(x.strats)}, paper and real trades. 0 = off.</span></h3>` +
+  `<p class="mu">When a trade is up by the first amount, its stop-loss moves past the entry to keep the second one. Both are per lot, estimated from the index.` +
+  (x.at && lots > 1 ? ` For ${lots} NIFTY lots: at ₹${f(x.at * lots, 0)} profit, lock ₹${f(x.keep * lots, 0)}.` : '') + '</p>' +
+  `<div class="lim"><label>When profit reaches (₹ a lot)<input type="number" inputmode="numeric" min="0" max="100000" step="1" data-lock="at" value="${Math.round(x.at)}"></label>` +
+  `<label>Lock the SL at profit of (₹ a lot)<input type="number" inputmode="numeric" min="0" max="100000" step="1" data-lock="keep" value="${Math.round(x.keep)}"></label></div>` +
+  `<div class="row"><button class="btn" data-locksave>Save SL lock</button></div>`;
+async function saveLock(b, box, done){
+  const [at, keep] = ['at', 'keep'].map(k => { const v = box.querySelector(`[data-lock=${k}]`).value.trim(); return v === '' ? NaN : +v; });
+  if (![at, keep].every(x => Number.isFinite(x) && x >= 0)) return alert('Use numbers, 0 or more.');
+  if (at && keep >= at) return alert('The locked amount must be less than the profit that starts it.');
+  if (!confirm(at ? `Save SL lock for paper AND real trades?\n\nWhen profit reaches ₹${f(at, 0)} a lot, lock ₹${f(keep, 0)} a lot.` : 'Turn the SL lock OFF for paper AND real trades?')) return;
+  b.disabled = true;
+  try { await post('/api/sllock', {at, keep}); toast('<b>SL lock saved</b>', 'up'); document.activeElement.blur(); done(); }
+  catch (err) { if (err.message != 'login') alert('Not saved: ' + err.message); }
+  finally { b.disabled = false; }
+}
+
 // ---- LIVE trading (real money)
 let lvAt = 0, lvHtml = '';
 async function loadLive(force){
@@ -710,11 +732,12 @@ async function loadLive(force){
       (d.start ? `<label>No new real buys before (IST)<input type="time" min="09:15" max="15:00" data-llim="start" value="${esc(d.start)}"></label>` : '') +
       `</div><div class="row"><button class="btn" data-live="limits">Save limits</button><span class="mu">Today: <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b> · ${d.today.trades} real trades · ${d.today.losses} losing` +
       `${d.day_stop ? ` · <b class="or">stopped: ${esc(d.day_stop)}</b>` : ''}</span></div>`;
+    h += lockBox(d.sl_lock, (d.lots || {}).NIFTY);
     h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
       '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
         const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
-        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : '';
-        return `<tr class="${can && on && !why ? '' : 'dim'}"><td>${can ? `<button class="btn ${on ? 'real' : ''}" aria-pressed="${on}" data-lstrat="${x.n}">${on ? 'ON' : 'OFF'}</button>` : '<span class="mu">-</span>'}</td>` +
+        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : (x.blocked || []).length ? 'blocked on ' + x.blocked.join(', ') + ' (Intraday page)' : '';
+        return `<tr class="${can && on && x.ready && x.on ? '' : 'dim'}"><td>${can ? `<button class="btn ${on ? 'real' : ''}" aria-pressed="${on}" data-lstrat="${x.n}">${on ? 'ON' : 'OFF'}</button>` : '<span class="mu">-</span>'}</td>` +
           `<td><b>${esc(x.short)}</b> ${esc(x.name)}${why ? `<br><span class="${on ? 'or' : 'mu'}">${why}</span>` : ''}</td>` +
           `<td>${r && r.today_n ? `<b class="${pc(r.today_pnl)}">${rs(r.today_pnl)}</b> <span class="mu">${r.today_n}</span>` : '<span class="mu">-</span>'}</td>` +
           `<td>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(100 * r.wins / r.n, 0)}%</span>` : '<span class="mu">-</span>'}</td></tr>`;
@@ -734,6 +757,8 @@ async function loadLive(force){
 }
 setInterval(loadLive, 2000);
 $('live').addEventListener('click', async e => {
+  const lk = e.target.closest('[data-locksave]');
+  if (lk) return saveLock(lk, $('live'), () => { lvHtml = ''; loadLive(true); });
   const ll = e.target.closest('[data-llots]');
   if (ll) {
     const sym = ll.dataset.llots, n = +ll.dataset.n;
@@ -834,10 +859,21 @@ $('paper').addEventListener('click', async e => {
     finally { sb.disabled = false; }
     return;
   }
+  const sk = e.target.closest('[data-sblk]');
+  if (sk) {
+    const n = +sk.dataset.sblk, sym = sk.dataset.sym, on = !sk.dataset.st;
+    if (!confirm(on ? `Block S${n} on ${sym}?\n\nNo new trades there, paper or real. S${n} goes on elsewhere, and open trades still exit.`
+                    : `Allow S${n} on ${sym} again?\n\nPaper trades start again. If S${n} has real money ON, real orders can start again too.`)) return;
+    sk.disabled = true;
+    try { await post('/api/stratblock', {n, sym, on}); tick(true); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { sk.disabled = false; }
+    return;
+  }
   const ss = e.target.closest('[data-symstop]');
   if (ss) {
     const sym = ss.dataset.symstop, on = !ss.dataset.st;
-    if (!confirm(on ? `Stop new ${sym} BUY calls?\n\nNo new ${sym} trades (all strategies). Open ${sym} trades still get SL, target and exit alerts.` : `Start ${sym} BUY calls again?`)) return;
+    if (!confirm(on ? `Block ${sym}?\n\nNo new ${sym} trades, paper or real (all strategies). Open ${sym} trades still get SL, target and exit alerts.` : `Allow ${sym} trades again?\n\nReal orders can start again too, if ${sym} has real lots on the Live page.`)) return;
     ss.disabled = true;
     try { await post('/api/symstop', {sym, on}); await tick(true); }
     catch (err) { if (err.message != 'login') alert(err.message); }
@@ -1215,16 +1251,17 @@ setInterval(loadTrades, 2000);
 async function loadLimits(){
   if (tab !== 'paper' || $('limits').contains(document.activeElement)) return;   // never wipe what you are typing
   try {
-    const d = await getJSON('/api/limits');
+    const [d, lock] = await Promise.all([getJSON('/api/limits'), getJSON('/api/sllock')]);
     const t = d.today || {};
     $('limits').innerHTML = `<div class="p-head"><b>Day limits</b><span class="mu">All symbols together. When one is hit, no new trades today; open trades still exit. 0 = off.</span></div>` +
       `<div class="lim">` + d.limits.map(x => `<label>${esc(x.label)}<input type="number" inputmode="decimal" min="0" max="${x.max}" step="1" data-k="${esc(x.key)}" value="${Math.round(x.value)}"></label>`).join('') + `</div>` +
       `<div class="row"><button class="btn" id="limSave">Save limits</button><span class="mu">Today: <b class="${pc(t.pnl)}">${rs(t.pnl)}</b> · ${t.losses || 0} losing trades` +
       `${d.stop ? ` · <b class="or">stopped: ${esc(d.stop)}</b>` : ''}</span></div>` +
-      `<p class="mu">Live (real money) day limits are on the Live page.</p>`;
+      `<p class="mu">Live (real money) day limits are on the Live page.</p>` + lockBox(lock);
   } catch (e) {}
 }
 $('limits').addEventListener('click', async e => {
+  if (e.target.matches('[data-locksave]')) return saveLock(e.target, $('limits'), loadLimits);
   if (e.target.id !== 'limSave') return;
   const v = {}; $('limits').querySelectorAll('input[data-k]').forEach(i => { v[i.dataset.k] = i.value; });
   if (!confirm('Save these day limits?\n\n' + Object.entries(v).map(([k, x]) => k + ': ' + (+x ? (+x).toLocaleString('en-IN') : 'off')).join('\n'))) return;

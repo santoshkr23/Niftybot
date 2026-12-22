@@ -255,6 +255,11 @@ CFG = {
     "GROWW_PCT": float(E("GROWW_PCT", "0.5")),           # range size split, % of the day's open
     "GROWW_NOON": dt.time(*map(int, E("GROWW_NOON", "12:00").split(":"))),
     "GROWW_RETEST_MIN": int(E("GROWW_RETEST_MIN", "60")),
+    # SL lock (paper and real money): once the trade is up SL_LOCK_AT Rs a lot (estimate: spot points x DELTA x lot size),
+    # the stop moves to lock SL_LOCK_KEEP Rs a lot and sells on a touch. 0 = off. Can be changed on the dashboard
+    "SL_LOCK_AT": float(E("SL_LOCK_AT", "2500")),
+    "SL_LOCK_KEEP": float(E("SL_LOCK_KEEP", "250")),
+    "SL_LOCK_STRATS": {int(x) for x in E("SL_LOCK_STRATS", "10,11").split(",") if x.strip().isdigit()},   # only 10, 11, 12
     "S9_SYMBOLS": {x.strip().upper() for x in E("S9_SYMBOLS", "NIFTY,BANKNIFTY").split(",") if x.strip()},
     "S9_RR": float(E("S9_RR", "0")),                         # 0 = no fixed target: the stop trails each candle
     "S9_MAX_RISK_PCT": float(E("S9_MAX_RISK_PCT", "0.12")),  # stop further than this % of price = skip
@@ -1524,6 +1529,50 @@ def limits_view():
     return [{"key": k, "label": lab, "value": CFG[k], "max": hi} for k, (lab, _, _, hi) in LIMITS.items()]
 
 
+def check_sl_lock(at, keep):
+    """(at, keep) as numbers, or ValueError with the reason."""
+    try:
+        at, keep = float(at), float(keep)
+    except (TypeError, ValueError):
+        raise ValueError("SL lock: not a number") from None
+    if not (math.isfinite(at) and math.isfinite(keep)) or not 0 <= at <= 100_000 or keep < 0:
+        raise ValueError("SL lock: use 0 to 1,00,000 (0 = off)")
+    if at and keep >= at:
+        raise ValueError("SL lock: the locked amount must be less than the profit that starts it")
+    return at, keep
+
+
+def load_sl_lock():
+    try:
+        with open(os.path.join(CFG["DATA_DIR"], "sl_lock.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"] = check_sl_lock(d["at"], d["keep"])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+
+def set_sl_lock(at, keep, who):
+    """Check and save the SL lock (both amounts per lot). Raises ValueError."""
+    at, keep = check_sl_lock(at, keep)
+    with PAUSE_LOCK:
+        p = os.path.join(CFG["DATA_DIR"], "sl_lock.json")
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            json.dump({"at": at, "keep": keep, "by": who, "saved": now_ist().isoformat(timespec="seconds")}, f)
+        os.replace(p + ".tmp", p)
+        CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"] = at, keep
+    log.info("SL lock changed by %s: %s -> %s a lot", who, at, keep)
+    tg_text("🔒 <b>SL lock " + (f"changed</b>\nWhen a trade is up ₹{at:,.0f} a lot, its stop locks ₹{keep:,.0f} a lot" if at else "OFF</b>") +
+            f"\n{sl_lock_names()}, paper and real trades")
+
+
+def sl_lock_names():
+    return ", ".join(f"S{n}" for n in sorted(CFG["SL_LOCK_STRATS"] & {10, 11, 12})) or "no strategy"
+
+
+def sl_lock_view():
+    return {"at": CFG["SL_LOCK_AT"], "keep": CFG["SL_LOCK_KEEP"], "strats": sl_lock_names()}
+
+
 STRATS = {   # n: (short, what it does, setting that must be 1 in nifty-bot.env)
     1: ("S1", "Day high/low break, box break, retest", None),
     2: ("S2", "MACD cross / VWAP pullback", "STRATEGY2"),
@@ -1572,6 +1621,7 @@ def strat_list(paper=None):
                 if n:
                     by.setdefault(n, {})[key] = {"n": g["n"], "pnl": g["pnl"], "win_pct": g["win_pct"]}
     return [{"n": n, "short": a, "name": b, "on": strat_on(n), "ready": not k or bool(CFG[k]),
+             "syms": strat_syms(n), "blocked": [s for a, s in strat_blocks() if a == n],
              "setting": k, "today": by.get(n, {}).get("strategies_today"), "all": by.get(n, {}).get("strategies")}
             for n, (a, b, k) in STRATS.items()]
 
@@ -1623,8 +1673,40 @@ def fib_levels(cs, day, d, entry):
     return [round(v, 2) for v in lv if (v - entry) * d > 0]
 
 
-def strat_on(n):
-    """False when Strategy n is switched off on the dashboard: no new entries from it. Open trades still exit."""
+def strat_blocks():
+    """[(strategy, symbol)] blocked on the dashboard, e.g. (2, "NIFTY"): no new entries there, paper or real."""
+    out = set()
+    for x in pause_state().get("strat_syms", []):
+        m = re.fullmatch(r"(\d+):([A-Z]+)", x) if isinstance(x, str) else None
+        if m:
+            out.add((int(m.group(1)), m.group(2)))
+    return sorted(out)
+
+
+def strat_syms(n):
+    """Symbols Strategy n trades in this bot."""
+    return [name for name, b in BOTS.items()
+            if (name not in CFG["S1_SKIP"] if n == 1 else any(x is not None and x.strat == n for x in [b.s2, b.s3, *b.extra]))]
+
+
+def set_strat_block(n, name, on, who):
+    with PAUSE_LOCK:
+        cur = set(strat_blocks())
+        if ((n, name) in cur) == on:
+            return False
+        cur = cur | {(n, name)} if on else cur - {(n, name)}
+        write_pause({**pause_state(), "strat_syms": [f"{a}:{b}" for a, b in sorted(cur)]})
+    log.info("strategy %s on %s %s by %s", n, name, "blocked" if on else "unblocked", who)
+    tg_text(f"{TAG(n)} on <b>{name}</b>: " + ("<b>BLOCKED</b>\nNo new entries there. Open trades still get their SL, target and exit alerts."
+                                              if on else "<b>allowed again</b>"))
+    return True
+
+
+def strat_on(n, name=None):
+    """False when Strategy n is switched off on the dashboard (or blocked for symbol `name`): no new entries from it.
+    Open trades still exit."""
+    if name is not None and (n, name) in strat_blocks():
+        return False
     try:
         with open(os.path.join(CFG["DATA_DIR"], "strategies.json"), encoding="utf-8") as f:
             return bool(json.load(f).get(str(n), True))
@@ -2361,8 +2443,8 @@ class Bot:
         # entries (none while paused)
         day_ok = (CFG["MAX_LOSSES_DAY"] == 0 or self.losses < CFG["MAX_LOSSES_DAY"]) and not day_stop(c["t"].date(), self)
         in_or = a["inor"] and not self.demo
-        self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused(self.name) and strat_on(1))
-        for side in () if paused(self.name) or not strat_on(1) or self.name in CFG["S1_SKIP"] or                 (CFG["S1_FIRST_ONLY"] and self.strat == 1) else ("CE", "PE"):   # first-break-only: no other S1 entries
+        self.pause_step(c, a, events, notify, enter and day_ok and not (late or sqoff) and not paused(self.name) and strat_on(1, self.name))
+        for side in () if paused(self.name) or not strat_on(1, self.name) or self.name in CFG["S1_SKIP"] or                 (CFG["S1_FIRST_ONLY"] and self.strat == 1) else ("CE", "PE"):   # first-break-only: no other S1 entries
             ok = a["ok_" + side.lower()]
             why = s1_news_gate(self, side, a)
             setup = why is not None and all(ok.values()) and self.trade is None and self.cool(side) and day_ok and not in_or \
@@ -2658,7 +2740,7 @@ class Bot:
             skip = "already in a trade"
         elif not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["late"]):
             skip = "outside entry hours"
-        elif paused(self.name) or not strat_on(1):
+        elif paused(self.name) or not strat_on(1, self.name):
             skip = "calls paused / Strategy 1 off"
         elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
             skip = "daily stop"
@@ -2752,7 +2834,7 @@ class Bot:
             skip = "already in a trade"
         elif not self.demo and not (self.sess["entry_from"] <= t.time() < self.sess["late"]):
             skip = "outside entry hours"
-        elif paused(self.name) or not strat_on(1):
+        elif paused(self.name) or not strat_on(1, self.name):
             skip = "calls paused / Strategy 1 off"
         elif day_stop(t.date(), self) or (CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]):
             skip = "daily stop"
@@ -3179,9 +3261,9 @@ class Bot:
         elif self.strat == 1 and self.name in CFG["S1_SKIP"]:
             st, msg = 1, "STRATEGY 3 (MCX) ONLY"
             why = f"Strategy 1 doesn't trade {self.name}. Strategy 3: " + (self.s3.text() if self.s3 else "off")
-        elif not strat_on(1):
+        elif not strat_on(1, self.name):
             st, msg = 1, "STRATEGY 1 OFF"
-            why = "Strategy 1 is switched off on the dashboard (Paper panel)" + (" - Strategy 2 still runs" if self.s2 and strat_on(2) else "")
+            why = f"Strategy 1 is switched off or blocked for {self.name} on the dashboard (Intraday page)" + (" - Strategy 2 still runs" if self.s2 and strat_on(2, self.name) else "")
         else:
             st, msg = 0, "DON'T ENTER NOW"
             ef, lt = self.sess["entry_from"], self.sess["late"]
@@ -3723,8 +3805,8 @@ class Strategy2(Bot):
             skip = "outside entry hours"
         elif paused(self.name):
             skip = "calls paused"
-        elif not strat_on(2):
-            skip = "Strategy 2 switched off"
+        elif not strat_on(2, self.name):
+            skip = "Strategy 2 switched off or blocked here"
         elif day_stop(t.date(), self):
             skip = "daily stop"
         elif CFG["MAX_LOSSES_DAY"] and self.losses >= CFG["MAX_LOSSES_DAY"]:
@@ -3825,7 +3907,7 @@ class Strategy3(Strategy2):
             rg = [x for x in self.cs[-200:] if x["t"].date() == day and CFG["S3_FROM"] <= x["t"].time() < CFG["S3_TO"]]
             if len(rg) >= 6:
                 self.rng = {"day": day, "hi": max(x["h"] for x in rg), "lo": min(x["l"] for x in rg), "used": False}
-                if notify and enter and not self.demo and strat_on(3) and not paused(self.name):
+                if notify and enter and not self.demo and strat_on(3, self.name) and not paused(self.name):
                     self.out(f"{self.tag}\n📐 <b>{self.name}: today's range {self.rng['lo']:,.0f} - {self.rng['hi']:,.0f}</b> "
                              f"({CFG['S3_FROM']:%H:%M}-{CFG['S3_TO']:%H:%M})\nBUY CE if price goes above {self.rng['hi']:,.0f}, "
                              f"BUY PE if it goes below {self.rng['lo']:,.0f} (until {CFG['S3_LAST']:%H:%M}). Paper.", notify)
@@ -3894,7 +3976,7 @@ class Strategy3(Strategy2):
         side, risk = ("CE" if d == 1 else "PE"), (px - sl) * d
         per_pt = CFG["DELTA"] * self.inst["lot"] * self.inst["lots"]
         skip = None
-        if paused(self.name) or not strat_on(3):
+        if paused(self.name) or not strat_on(3, self.name):
             skip = "calls paused / Strategy 3 off"
         elif day_stop(t.date(), self):
             skip = "daily stop"
@@ -4031,7 +4113,7 @@ class PaperStrat(Strategy2):
         d, sl, why, px, t = sig
         if not self.demo and not (self.entry_from() <= t.time() < self.sess["late"]):
             return
-        if paused(self.name) or not strat_on(self.strat) or day_stop(t.date(), self):
+        if paused(self.name) or not strat_on(self.strat, self.name) or day_stop(t.date(), self):
             return
         risk = (px - sl) * d
         if risk <= px * getattr(self, "min_risk", 0.0005):   # too tight to survive normal wiggle
@@ -4413,10 +4495,37 @@ class GrowwORB(PaperStrat):
     """Groww ORB (paper only), from "Opening Range Breakout Strategy Backtested on Nifty" (Backtested by Groww, ORB
     part 1: 1,668 NIFTY sessions, Jan 2020 - Sep 2026, spot points before costs). The range is the high / low of the
     first OR_MIN minutes from 09:15. Signals are 1-minute CLOSES (5-minute closes if there are no live ticks yet).
-    Stop = the other side of the range, hit only by a 1-minute close past it. No target, no trailing: out at
-    square-off. One trade a day. Each subclass is the filtered setup the video picked for its range length."""
+    Stop = the other side of the range, hit only by a 1-minute close past it. No target: out at square-off. Not in the
+    video: SL lock (SL_LOCK_STRATS), see sl_lock. One trade a day. Each subclass is the filtered setup the video picked for its range length."""
     rr_key, min_risk, OR_MIN = "S6_RR", 0.0001, 60
-    EXIT_NOTE = "(needs a 1-min close past it)   No target, no trailing: out at square-off"
+
+    @property
+    def EXIT_NOTE(self):
+        at, keep = CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"]
+        return "(needs a 1-min close past it)   No target: out at square-off" + (
+            f". Up ₹{at:,.0f} a lot: the stop locks ₹{keep:,.0f} a lot" if at and self.strat in CFG["SL_LOCK_STRATS"] else "")
+
+    def sl_lock(self, px, live=True):
+        """Price px puts the trade SL_LOCK_AT Rs a lot up: move the stop past the entry, from now on hit by a touch.
+        Real money follows: its exit is this trade's exit."""
+        tr, at, keep = self.trade, CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"]
+        if not tr or not at or self.strat not in CFG["SL_LOCK_STRATS"]:
+            return
+        d, per_pt = 1 if tr["side"] == "CE" else -1, CFG["DELTA"] * self.inst["lot"]
+        if (px - tr["entry"]) * d * per_pt < at:
+            return
+        new = tr["entry"] + d * keep / per_pt
+        if (new - tr["sl"]) * d <= 1e-9:
+            return                                     # never loosen the stop
+        lots = tr.get("lots", self.inst["lots"])
+        tr["sl"], tr["lock"], tr["close_stop"] = new, keep * lots, False
+        if self.paper:
+            self.paper.trail(self.pkey, new, tr["lock"])
+            if live and not self.demo:                 # a restart must not check prices from before the lock against it
+                self.paper.mark(self.pkey, now_ist())
+        self.keep_rules()
+        if live and not self.demo and not CFG["TG_QUIET"]:
+            tg_text(f"{self.tag}\n🔒 <b>{self.name} {tr['side']}: SL moved to {new:,.2f}</b>\nLocks about ₹{keep:,.0f} a lot (estimate)")
 
     @classmethod
     def enabled(cls, name):
@@ -4485,7 +4594,9 @@ class GrowwORB(PaperStrat):
         return bool(m1) and m1[-1]["t"].date() == day
 
     def on_tick(self, lo, hi=None, t=None, op=None, live=True):
-        self.tick_exits(lo, hi, t, op, live)           # manual sells only: the stop needs a 1-minute close
+        self.tick_exits(lo, hi, t, op, live)           # manual sells and a locked stop: the first stop needs a 1-minute close
+        if self.trade:
+            self.sl_lock(lo if hi is None else hi if self.trade["side"] == "CE" else lo, live)
         m1 = self.base.bars(1)[:-1]                    # finished 1-minute candles
         if not m1 or m1[-1]["t"] == getattr(self, "done1", None):
             return
@@ -4500,9 +4611,13 @@ class GrowwORB(PaperStrat):
         tr, cl, now = self.trade, c["c"], c["t"]
         if tr:
             d = 1 if tr["side"] == "CE" else -1
+            if not tr.get("close_stop"):
+                return                                 # locked stop: a touch sells it (on_tick)
             if (cl - tr["sl"]) * d < 0:
                 self.out(self.close_trade(cl, f"Stoploss: candle closed {'below the range low' if d == 1 else 'above the range high'}"
                                           f" {tr['sl']:,.2f}", now, live=live), notify)
+            elif not live:                             # candles missed while the bot was off
+                self.sl_lock(c["h"] if d == 1 else c["l"], live=False)
             return
         day = now.date()
         if not self.can_enter or getattr(self, "used", True) or now <= self.range_end(day):
@@ -5731,12 +5846,25 @@ def start_web():
         set_sym_stop(body["sym"], body["on"], "dashboard")
         return jsonify({"sym_stop": stopped_syms()})
 
+    @app.route("/api/stratblock", methods=["POST"])
+    def stratblock_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        body = button_body()
+        n = body.get("n") if body else None
+        if not body or isinstance(n, bool) or not isinstance(n, int) or n not in STRATS or not isinstance(body.get("on"), bool) \
+                or not isinstance(body.get("sym"), str) or body["sym"] not in BOTS:
+            return jsonify({"error": "bad request"}), 400
+        set_strat_block(n, body["sym"], body["on"], "dashboard")
+        return jsonify({"n": n, "blocked": [s for a, s in strat_blocks() if a == n]})
+
     @app.route("/api/live")
     def live_api():
         if not ok():
             return jsonify({"error": "login"}), 401
         d = LIVE.view() if LIVE else {"broker": None}
-        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"]} for x in strat_list()]
+        d["sl_lock"] = sl_lock_view()
+        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"], "blocked": x["blocked"]} for x in strat_list()]
         return send(d)
 
     def live_do(fn):
@@ -5858,6 +5986,20 @@ def start_web():
                 return jsonify({"error": msg}), 400
         n, rs = day_totals(now_ist().date())
         return jsonify({"limits": limits_view(), "today": {"losses": n, "pnl": rs}, "stop": day_stop(now_ist().date())})
+
+    @app.route("/api/sllock", methods=["GET", "POST"])
+    def sl_lock_api():
+        if not ok():
+            return jsonify({"error": "login"}), 401
+        if request.method == "POST":
+            body = button_body()
+            if not body or any(isinstance(body.get(k), bool) or not isinstance(body.get(k), (int, float)) for k in ("at", "keep")):
+                return jsonify({"error": "bad request"}), 400
+            try:
+                set_sl_lock(body["at"], body["keep"], "dashboard")
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+        return jsonify(sl_lock_view())
 
     @app.route("/api/paper/trades")
     def paper_trades_api():
@@ -6135,6 +6277,7 @@ def start_web():
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     load_limits()                                    # day limits saved from the dashboard
+    load_sl_lock()
     if "--fingerprint" in sys.argv:                  # for the desktop app's first connection
         print("Desktop app certificate fingerprint (SHA-256):\n" + https_fingerprint((https_files() or [None])[0]))
         sys.exit(0)

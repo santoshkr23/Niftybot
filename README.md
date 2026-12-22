@@ -257,7 +257,7 @@ Every BUY signal automatically becomes a simulated trade. **The bot has no broke
   Holdings, open and sold P&L show in the Paper panel with a **Sell** button. It uses the same paper cash.
 - **Sell now** on an open trade in the dashboard's Paper panel sells it at the next live price (it frees the bot for new calls).
 - See results with `/paper`, in the dashboard's Paper panel (by setup and by symbol, with CSV download), and in a summary after each close.
-  **Trades by date** under it shows the trades and profit of today, yesterday, the day before, the last 7 days, or any dates you pick in the calendar.
+  **Trade history** at the top of the page opens on today: result, best and worst trade, running profit line, and every trade in plain words (tap one for why it was bought and closed). Filter by won / lost / index / strategy, step through days with the arrows, or pick dates.
 - Saved in `paper.json`. After a restart, open trades continue and missed candles are checked.
   Each open trade is saved with its own exit rules (S1 stop-only with its Fibonacci steps, Groww close-only stop, S9 booking
   level ...), and the daily entry limits still count trades made before the restart. Live positions keep them too.
@@ -435,9 +435,12 @@ filtered setup the video picked for its range length:
 
 Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (NIFTY), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
 
-**Blocks** (dashboard, Intraday page; saved in `pause.json`, they survive restarts): **Block an index** stops every strategy on
-that index. The small index buttons under each strategy block only that pair, for example S2 on NIFTY. Both stop new paper and
+**Blocks** (dashboard, Intraday page; saved in `pause.json`, they survive restarts): the **Strategies** list at the top
+has an ON/OFF switch for each index under each strategy, for example S2 on NIFTY. The **All strategies** row stops a whole index. Both stop new paper and
 real trades; open trades still exit, and trades you buy by hand are not blocked by a strategy block.
+
+**Telegram:** settings changed on the dashboard are not sent to Telegram (`TG_SETTINGS=1` sends them). Live trading ON/OFF, API key
+changes and trades are always sent.
 
 **SL lock** (S10 and S11, not from the video; paper and real money): once a trade is up `SL_LOCK_AT` (Rs 2,500) a lot, its
 stop moves past the entry to lock `SL_LOCK_KEEP` (Rs 250) a lot, and from then on a touch sells it. The amounts are

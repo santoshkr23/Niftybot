@@ -59,6 +59,7 @@ CFG = {
     # quiet Telegram (default): only BUY calls, exits of called trades, trendline breaks (a move is coming) and good IPOs.
     # No status photos, news summaries, "stop moved" or "wait" messages. 0 = the old chatty behaviour
     "TG_QUIET": E("TG_QUIET", "1") == "1",
+    "TG_SETTINGS": E("TG_SETTINGS", "0") == "1",      # 1 = Telegram message for each setting changed on the dashboard
     # TG_QUIET=1 (default): Telegram only for buy calls, exits, trendline breaks and good-IPO alerts; it overrides the two below
     "STATUS_MODE": "off" if E("TG_QUIET", "1") == "1" else E("STATUS_MODE", "change").strip().lower(),
     "STATUS_GAP_MINUTES": float(E("STATUS_GAP_MINUTES", "15")),
@@ -1459,7 +1460,7 @@ def set_sym_stop(name, on, who):
         d["syms"] = sorted(syms | {name} if on else syms - {name})
         write_pause(d)
     log.info("%s new BUY calls %s by %s", name, "stopped" if on else "started", who)
-    tg_text(f"⏸ <b>{name}: new BUY calls STOPPED</b>\nOpen {name} trades still get their SL, target and exit alerts."
+    tg_setting(who, f"⏸ <b>{name}: new BUY calls STOPPED</b>\nOpen {name} trades still get their SL, target and exit alerts."
             if on else f"▶️ <b>{name}: new BUY calls STARTED again</b>")
     return True
 
@@ -1471,7 +1472,7 @@ def set_pause(on, who):
             return False
         write_pause({**d, "on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")})
     log.info("new BUY calls %s by %s", "paused" if on else "started", who)
-    tg_text("⏸ <b>New BUY calls PAUSED</b>\nOpen trades still get their SL, target and exit alerts. Updates continue."
+    tg_setting(who, "⏸ <b>New BUY calls PAUSED</b>\nOpen trades still get their SL, target and exit alerts. Updates continue."
             if on else "▶️ <b>New BUY calls STARTED again</b>")
     return True
 
@@ -1520,7 +1521,7 @@ def set_limits(vals, who):
         os.replace(p + ".tmp", p)
         CFG.update(new)
     log.info("limits changed by %s: %s", who, new)
-    tg_text("⚙️ <b>Day limits changed</b>\n" + "\n".join(
+    tg_setting(who, "⚙️ <b>Day limits changed</b>\n" + "\n".join(
         f"{LIMITS[k][0]}: {'off' if not CFG[k] else f'{CFG[k]:,.0f}'}" for k in LIMITS))
     return True, "saved"
 
@@ -1561,7 +1562,7 @@ def set_sl_lock(at, keep, who):
         os.replace(p + ".tmp", p)
         CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"] = at, keep
     log.info("SL lock changed by %s: %s -> %s a lot", who, at, keep)
-    tg_text("🔒 <b>SL lock " + (f"changed</b>\nWhen a trade is up ₹{at:,.0f} a lot, its stop locks ₹{keep:,.0f} a lot" if at else "OFF</b>") +
+    tg_setting(who, "🔒 <b>SL lock " + (f"changed</b>\nWhen a trade is up ₹{at:,.0f} a lot, its stop locks ₹{keep:,.0f} a lot" if at else "OFF</b>") +
             f"\n{sl_lock_names()}, paper and real trades")
 
 
@@ -1624,6 +1625,13 @@ def strat_list(paper=None):
              "syms": strat_syms(n), "blocked": [s for a, s in strat_blocks() if a == n],
              "setting": k, "today": by.get(n, {}).get("strategies_today"), "all": by.get(n, {}).get("strategies")}
             for n, (a, b, k) in STRATS.items()]
+
+
+def setup_name(why):
+    """The setup without its prices, so the same setup on other days is one group: "Box break 25,635 - 25,712, next candle
+    ..." = "Box break", "RSI 27 at support 63,517, green ..." = "RSI at support"."""
+    s = re.split(r" \(|: |, ", why or "")[0]
+    return re.sub(r" \d[\d,.]*( - \d[\d,.]*)?(?= |$)", "", s).strip() or "Other"
 
 
 def strat_label(y):
@@ -1697,7 +1705,7 @@ def set_strat_block(n, name, on, who):
         cur = cur | {(n, name)} if on else cur - {(n, name)}
         write_pause({**pause_state(), "strat_syms": [f"{a}:{b}" for a, b in sorted(cur)]})
     log.info("strategy %s on %s %s by %s", n, name, "blocked" if on else "unblocked", who)
-    tg_text(f"{TAG(n)} on <b>{name}</b>: " + ("<b>BLOCKED</b>\nNo new entries there. Open trades still get their SL, target and exit alerts."
+    tg_setting(who, f"{TAG(n)} on <b>{name}</b>: " + ("<b>BLOCKED</b>\nNo new entries there. Open trades still get their SL, target and exit alerts."
                                               if on else "<b>allowed again</b>"))
     return True
 
@@ -1726,7 +1734,7 @@ def set_strat(n, on, who):
         os.replace(p + ".tmp", p)
     log.info("strategy %s %s by %s", n, "on" if on else "off", who)
     tag = TAG(n)
-    tg_text(f"{tag} switched <b>{'ON' if on else 'OFF'}</b>" +
+    tg_setting(who, f"{tag} switched <b>{'ON' if on else 'OFF'}</b>" +
             ("" if on else "\nNo new entries from it. Open trades still get their SL, target and exit alerts."))
     return True
 
@@ -1763,7 +1771,7 @@ def set_paper_auto(on, who):
             json.dump({"on": on, "by": who, "at": now_ist().isoformat(timespec="seconds")}, f)
         os.replace(p + ".tmp", p)
     log.info("auto paper trading %s by %s", "on" if on else "off", who)
-    tg_text("📝 <b>Auto paper trading ON</b>: BUY calls open paper trades again." if on else
+    tg_setting(who, "📝 <b>Auto paper trading ON</b>: BUY calls open paper trades again." if on else
             "📝 <b>Auto paper trading OFF</b>: BUY calls still come, but no paper trade is opened. Open paper trades still exit.")
     return True
 
@@ -1821,6 +1829,13 @@ def tg_text(text, chat=None):
                     log.error("Telegram %s: HTTP %s %s", cid, r.status_code, r.text[:200])
             except requests.RequestException as e:
                 log.error("Telegram %s: %s", cid, type(e).__name__)
+
+
+def tg_setting(who, text):
+    """Message about a changed setting. Changes made on the dashboard are not sent (TG_SETTINGS=1 sends them);
+    live trading ON / OFF, API keys and trades always are."""
+    if who != "dashboard" or CFG["TG_SETTINGS"]:
+        tg_text(text)
 
 
 def tg_photo(png, caption, chat=None):
@@ -2254,7 +2269,7 @@ class Paper:
                 x["pnl"], _, x["mode"] = self.value(x, spot, self.ltp(b, x["strike"], x.get("opt", x["side"]), x["expiry"]))
             x["selling"] = bool(b and b.trade and b.sell_req is not None and b.sell_req == b.trade["t"])
         for y in rows:                               # "Retest (7,846)" and "Retest (7,900)" are one setup
-            y["setup"] = y["why"].split(" (")[0]
+            y["setup"] = setup_name(y["why"])
             y["strategy"] = strat_label(y)
 
         def groups(k):
@@ -2274,9 +2289,10 @@ class Paper:
         v = self.view(None)
         rows, opens = v["recent"], v["open"]
         days = sorted({y["t_out"][:10] for y in rows} | {x["t"][:10] for x in opens})
-        out = {"first": days[0] if days else None, "prev": None}
+        out = {"first": days[0] if days else None, "prev": None, "next": None}
         if d1:
             out["prev"] = max((z for z in days if z < d1), default=None)     # nearest earlier day with trades
+            out["next"] = min((z for z in days if z > d2), default=None)
             rows = [y for y in rows if d1 <= y["t_out"][:10] <= d2]
             opens = [x for x in opens if d1 <= x["t"][:10] <= d2]
         else:
@@ -6029,7 +6045,7 @@ def start_web():
         if isinstance(amt, bool) or not isinstance(amt, (int, float)) or not 1000 <= amt <= 10_000_000:
             return jsonify({"error": "Enter an amount from ₹1,000 to ₹1,00,00,000"}), 400
         PAPER.add_money(float(amt), f"dashboard {now_ist():%Y-%m-%d %H:%M:%S}")
-        tg_text(f"💰 <b>₹{amt:,.0f} added to the paper account</b> from the dashboard. Trades are kept.")
+        tg_setting("dashboard", f"💰 <b>₹{amt:,.0f} added to the paper account</b> from the dashboard. Trades are kept.")
         return jsonify({"capital": PAPER.capital})
 
     @app.route("/api/paper/auto", methods=["POST"])

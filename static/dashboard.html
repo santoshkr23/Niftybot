@@ -163,9 +163,9 @@ button.card:hover{border-color:#2962ff}
   #scan th,#scan td{padding:9px 8px}
   .b-msg{font-size:17px}
   .tiles{grid-template-columns:repeat(auto-fit,minmax(128px,1fr))}
-  #wrap>*,#paper,#ptr,#stocks,#live,#ipo,#limits{display:none}
+  #wrap>*,#paper,#ptr,#stg,#stocks,#live,#ipo,#limits{display:none}
   body[data-tab=chart] #banner,body[data-tab=chart] #cbox,body[data-tab=chart] #rsi,
-  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #ptr,body[data-tab=live] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
+  body[data-tab=info] #info,body[data-tab=scan] #scan,body[data-tab=paper] #paper,body[data-tab=paper] #ptr,body[data-tab=paper] #stg,body[data-tab=live] #live,body[data-tab=paper] #limits,body[data-tab=stocks] #stocks,body[data-tab=ipo] #ipo{display:block}
   #nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:25;background:#131722;border-top:1px solid var(--line);
     padding-bottom:env(safe-area-inset-bottom)}
   #nav button{flex:1;min-width:0;padding:0 2px;min-height:56px;background:none;border:0;color:var(--mu);font:inherit;font-size:13px;cursor:pointer;border-top:3px solid transparent}
@@ -202,7 +202,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 .tile,.card{background:var(--glass);border:1px solid #262d3d;border-radius:12px;backdrop-filter:blur(6px);transition:transform .15s,border-color .15s,box-shadow .15s}
 .card:hover,.tile:hover{transform:translateY(-2px);border-color:#34405a;box-shadow:0 8px 24px rgba(0,0,0,.3)}
 .tile b{font-size:19px}
-#paper,#ptr,#stocks,#ipo,#live,#limits{max-width:1280px;margin:0 auto}
+#paper,#ptr,#stg,#stocks,#ipo,#live,#limits{max-width:1280px;margin:0 auto}
 #wrap,#paper,#ptr,#stocks,#ipo,#live,#limits{animation:fade .25s ease}
 @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 #limits,#ptr{padding:12px}
@@ -211,9 +211,43 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 #ptr input{min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif;color-scheme:dark}
 #ptr .ctl .btn.on{background:linear-gradient(135deg,var(--acc),var(--acc2))}
 #ptr :is(button,input):focus-visible{outline:2px solid #82b1ff;outline-offset:1px}
+/* strategies with a switch for each index */
+#stg{padding:12px 12px 0}#stg .grs{margin-top:0}
+.sgr{display:grid;grid-template-columns:minmax(0,1fr) 290px 92px;gap:8px 14px;align-items:center;padding:10px 12px;border-top:1px solid #222938}.sgr.all{background:rgba(41,98,255,.07)}.sgr.dim .sgn,.sgr.dim .sgv{opacity:.5}
+.sws{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.sgv{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-variant-numeric:tabular-nums}.sgv span{display:block;color:var(--mu);font-size:11px}.sgv small{color:var(--mu);white-space:nowrap}.sgv b{white-space:nowrap}.sgf{margin:0;padding:8px 12px 10px;font-size:12px}
+.sw{display:inline-flex;align-items:center;gap:7px;min-height:38px;padding:6px 11px;border-radius:19px;border:1px solid #4a3034;background:#241a1f;color:#b9a3a6;font:inherit;font-size:12px;cursor:pointer}
+.sw i{width:9px;height:9px;border-radius:50%;background:var(--dn)}.sw.on{border-color:#1f6b47;background:#12291f;color:#fff}.sw.on i{background:var(--up)}.sw.on b{color:var(--up)}.sw b{color:#ff8a8b}
+.sw:hover:not(:disabled){filter:brightness(1.25)}.sw:focus-visible{outline:2px solid #82b1ff;outline-offset:1px}.sw:disabled{opacity:.5;cursor:default}.sw.big{justify-content:center;min-height:42px}
+@media (max-width:760px){.sgr{grid-template-columns:minmax(0,1fr) 84px}.sgn{grid-column:1/-1}}
+/* result groups that open and close */
+.grs{background:var(--glass);border:1px solid #262d3d;border-radius:10px;margin-top:8px}
+.grh{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;width:100%;min-height:48px;padding:10px 12px;background:none;border:0;color:var(--fg);font:inherit;text-align:left;cursor:pointer;border-radius:10px}
+.grh:hover{background:#1c2130}.grh:focus-visible{outline:2px solid #82b1ff}.grx{flex:1;font-size:12px;color:var(--mu)}.grx b{white-space:nowrap}.grv{color:#82b1ff;font-weight:600;white-space:nowrap}
+.grb{padding:0 12px 10px}.grr{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) 84px;gap:12px;align-items:center;padding:7px 0;border-top:1px solid #222938}
+.grr small{display:block;color:var(--mu)}.grr>b{text-align:right;font-variant-numeric:tabular-nums}.grr .bar i{display:block;height:10px;border-radius:4px}.grr i.w{background:var(--up)}.grr i.l{background:var(--dn)}
+@media (max-width:560px){.grr{grid-template-columns:minmax(0,3fr) minmax(0,2fr) 76px;gap:8px}.grx{order:3;flex-basis:100%}.grv{margin-left:auto}}
+/* trade history */
+#ptr .ctl .btn{padding:8px 14px}
+#ptr select{min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
+#ptFil:empty{display:none}
+#ptr details summary{cursor:pointer;color:var(--mu);font-size:12px;margin-top:10px;padding:6px 0}
+.pth{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:17px;color:#fff}.pth .btn{min-width:42px;min-height:42px;background:#1c2130}
+.pts{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin-top:8px;line-height:1.6}.pts b{white-space:nowrap}.pts>b{font-size:34px;line-height:1.1;font-variant-numeric:tabular-nums}
+.ptw{display:flex;gap:2px;height:6px;margin-top:10px}.ptw i{background:var(--up);border-radius:3px}.ptw i.l{background:var(--dn)}
+.ptc{display:block;max-width:100%;overflow:visible}.ptc text{fill:var(--mu);font:11px system-ui,sans-serif}.ptc .z{stroke:#3a4150}.ptc path{fill:none;stroke:#82b1ff;stroke-width:2}
+.ptc circle{stroke:var(--bg);stroke-width:2}.ptc .w{fill:var(--up)}.ptc .l{fill:var(--dn)}.ptc .hit{fill:transparent;stroke:none}.ptc g{cursor:pointer}.ptc g:hover .w,.ptc g:hover .l{stroke:#fff}
+.ptb{display:flex;gap:6px;overflow-x:auto;padding-bottom:6px}.ptb button{flex:1 0 46px;max-width:90px;background:none;border:0;border-radius:8px;color:inherit;font:inherit;cursor:pointer;padding:6px 2px;text-align:center}.ptb button:hover{background:#1c2130}
+.ptb b{font-size:11px}.ptb small{color:var(--mu);white-space:nowrap}.ptb span{display:block;position:relative;margin:4px 0}.ptb i{position:absolute;left:25%;right:25%;border-radius:4px}
+.ptb i.w,.ptg i.w{background:var(--up)}.ptb i.l,.ptg i.l{background:var(--dn)}
+.ptg button{display:grid;grid-template-columns:56px 1fr 84px 80px;gap:10px;align-items:center;width:100%;min-height:36px;background:none;border:0;border-radius:8px;color:var(--fg);font:inherit;cursor:pointer;text-align:left;padding:4px 6px}
+.ptg button:hover{background:#1c2130}.ptg .bar i{display:block;height:10px;border-radius:4px}.ptg b{text-align:right;font-variant-numeric:tabular-nums}.ptg small{color:var(--mu)}
+.trl{display:grid;gap:6px}.trg{margin-top:10px;font-weight:700;color:#fff}
+.tr{background:var(--glass);border:1px solid #262d3d;border-left:4px solid var(--or);border-radius:10px}.tr.w{border-left-color:var(--up)}.tr.l{border-left-color:var(--dn)}
+.trh{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:8px 12px;background:none;border:0;color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+.trt{color:var(--mu);font-size:12px;font-variant-numeric:tabular-nums;line-height:1.4}.trm{flex:1;min-width:0}.trm b{color:#fff}.trs{display:block;color:var(--mu);font-size:12px;margin-top:2px}
+.trp{font-size:16px;white-space:nowrap;font-variant-numeric:tabular-nums}.trc{color:var(--mu);font-style:normal}
+.trd{padding:0 12px 12px;border-top:1px solid #262d3d;overflow-wrap:anywhere}.trd p{margin:10px 0 0}.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:10px}.kv span{display:block;color:var(--mu);font-size:12px}.kv b{color:#fff;font-weight:600}
 #limits .lim,#live .lim{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-top:8px}
-.blk{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
-.blk .btn{font-size:12px;background:#1c2130;border:1px solid #3a4150}.blk .btn.no{background:#b71c1c;border-color:#b71c1c;color:#fff}
 #limits label,#live .lim label{display:block;color:var(--mu);font-size:12px}
 #limits input,#live .lim input{display:block;width:100%;margin-top:4px;min-height:42px;padding:8px 10px;border-radius:8px;border:1px solid #3a4150;background:#121621;color:#fff;font:16px system-ui,sans-serif}
 #limits input:focus,#live .lim input:focus{outline:2px solid var(--acc);border-color:transparent}
@@ -234,7 +268,7 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
   #nav button[data-tab=info],#nav button[data-tab=scan]{display:none}
   #bPaper,#bStocks,#bIpo,.menu{display:none}
   body:not([data-tab=chart]) :is(#wrap,#tfs,#gLay,#gFit,.ohlc,#gBuy){display:none!important}
-  body:not([data-tab=paper]) :is(#paper,#ptr,#limits){display:none!important}
+  body:not([data-tab=paper]) :is(#paper,#ptr,#stg,#limits){display:none!important}
   body:not([data-tab=live]) #live{display:none!important}
   body:not([data-tab=stocks]) #stocks{display:none!important}
   body:not([data-tab=ipo]) #ipo{display:none!important}
@@ -297,13 +331,15 @@ header{background:linear-gradient(180deg,#161b27,#121621);box-shadow:0 1px 0 rgb
 </section>
 <section id="ipo"><div class="p-head"><b>IPOs</b><span class="mu" id="iinfo">Loading…</span></div><div id="ires" aria-live="polite"></div></section>
 <div id="live"><p class="mu">Loading live trading…</p></div>
-<div id="paper"></div>
+<section id="stg"></section>
 <section id="ptr">
-  <div class="p-head"><b>Trades by date</b><span class="mu">Paper trades, all strategies</span></div>
+  <div class="p-head"><b>Trade history</b><span class="mu">Paper trades, all strategies. Real trades are on the 🔴 Live page.</span></div>
   <div class="ctl" id="ptDays"></div>
-  <div class="ctl"><label>From <input type="date" id="ptFrom"></label><label>To <input type="date" id="ptTo"></label></div>
-  <div id="ptOut" aria-live="polite"><p class="mu">Loading trades…</p></div>
+  <div class="ctl" id="ptFil"></div>
+  <div id="ptOut"><p class="mu">Loading trades…</p></div>
+  <details><summary>Pick other dates</summary><div class="ctl"><label>From <input type="date" id="ptFrom"></label><label>To <input type="date" id="ptTo"></label></div></details>
 </section>
+<div id="paper"></div>
 <section id="limits"><p class="mu">Loading limits…</p></section>
 <div id="toasts" aria-live="polite"></div>
 <dialog id="sdlg"><div class="top"><div id="sdh"></div><button class="btn" id="sdx" aria-label="Close" title="Close">✕</button></div><div id="sdb"></div></dialog>
@@ -494,7 +530,32 @@ const rs = x => x == null ? '-' : (x < 0 ? '-' : '+') + '₹' + Math.abs(Math.ro
 const pc = x => x == null ? 'mu' : x > 0 ? 'up' : x < 0 ? 'dn' : 'mu';
 const tile = (k, v, c) => `<div class="tile"><span>${k}</span><b class="${c || 'w'}">${v}</b></div>`;
 
+const grpOpen = store.get('groups', {}) || {};
+// ---- strategies: on top of the Intraday page, best earner first, each index is a switch
+function renderStrats(){
+  const sw = (window.stNow && window.stNow.strategies) || {}, stop = (last && last.sym_stop) || [], syms = (last && last.symbols) || [], live = sw.live || [];
+  if (!sw.list) return;
+  const op = grpOpen.sg !== false, val = x => x.ready ? (x.all ? x.all.pnl : 0) : -1e12, xs = [...sw.list].sort((a, b) => val(b) - val(a) || a.n - b.n);
+  const res = (t, r) => `<div><span>${t}</span>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <small>${r.n} · ${f(r.win_pct, 0)}%</small>` : '<b class="mu">-</b>'}</div>`;
+  const chip = (at, s, on, lock) => `<button class="sw ${on ? 'on' : ''}" ${at} aria-pressed="${on}" aria-label="${esc(s)} ${on ? 'on' : 'off'}" ${lock ? 'disabled title="Off for all strategies, see the top row"' : ''}><i></i>${esc(s)} <b>${on ? 'ON' : 'OFF'}</b></button>`;
+  let h = `<div class="grs"><button class="grh" data-grp="sg" aria-expanded="${op}"><b>Strategies</b><span class="grx">${op ? 'Tap an index to turn it on or off. Off = no new trades there, paper or real; open trades still exit.' : `${xs.filter(x => x.on && x.ready).length} of ${xs.length} on`}</span><span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>`;
+  if (op) h += `<div class="sgr all"><div class="sgn"><b>All strategies</b><div class="sws">${syms.map(s => chip(`data-symstop="${esc(s)}" data-st="${stop.includes(s) ? 1 : ''}"`, s, !stop.includes(s))).join('')}</div></div></div>` +
+    xs.map(x => `<div class="sgr ${x.on && x.ready ? '' : 'dim'}"><div class="sgn"><b>${esc(x.short)}</b> ${esc(x.name)} ${live.includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}` +
+      (x.ready && (x.syms || []).length ? `<div class="sws">${x.syms.map(s => { const b = (x.blocked || []).includes(s), all = stop.includes(s);
+        return chip(`data-sblk="${x.n}" data-sym="${esc(s)}" data-st="${b ? 1 : ''}"`, s, !b && !all, all); }).join('')}</div>` : '') + '</div>' +
+      `<div class="sgv">${res('Today', x.today)}${res('All paper trades', x.all)}</div>` +
+      (x.ready ? `<button class="sw big ${x.on ? 'on' : ''}" data-strat="${x.n}" aria-pressed="${x.on}" aria-label="${esc(x.short)} whole strategy ${x.on ? 'on' : 'off'}"><i></i><b>${x.on ? 'ON' : 'OFF'}</b></button>`
+               : `<button class="sw big" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</div>').join('') +
+    `<p class="mu sgf">Best earner first. ON / OFF on the right is the whole strategy. Real money is chosen on the 🔴 Live page.</p>`;
+  h += '</div>';
+  if ($('stg')._h !== h) {
+    const a = document.activeElement, key = a && $('stg').contains(a) && ['data-sblk', 'data-sym', 'data-symstop', 'data-strat', 'data-grp'].filter(k => a.hasAttribute(k)).map(k => `[${k}="${a.getAttribute(k)}"]`).join('');
+    $('stg')._h = h; $('stg').innerHTML = h;
+    if (key) { const n = $('stg').querySelector(key); if (n) n.focus({preventScroll: true}); }
+  }
+}
 function renderPaper(p){
+  renderStrats();
   if (!p) { $('paper').innerHTML = '<div class="mu">Paper trading is off (PAPER=0).</div>'; return; }
   const a = p.all, when = t => esc(t.slice(5, 16).replace('T', ' ')), none = '<div class="mu">None yet</div>';
   const name = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}${x.mode ? ` <span class="tag">${esc(x.mode)}</span>` : ''}`;
@@ -508,32 +569,23 @@ function renderPaper(p){
   h += `<div class="ctl"><button class="btn ${pz ? 'on' : 'off'}" data-ctl="pause">${pz ? '▶ Start calls' : '⏸ Pause calls'}</button>` +
        `<button class="btn ${p.auto ? 'off' : 'on'}" data-ctl="auto">${p.auto ? '⏸ Stop auto paper trades' : '▶ Start auto paper trades'}</button>` +
        `<span class="mu" style="align-self:center">Auto paper trading is <b class="${p.auto ? 'up' : 'or'}">${p.auto ? 'ON' : 'OFF'}</b>${pz ? ' · calls paused' : ''}</span></div>` +
-       `<h3>Block an index <span class="mu" style="font-weight:400">· no new trades there, paper or real. Open trades still exit.</span></h3>` +
-       `<div class="ctl">${((last && last.symbols) || []).map(x => { const st = ((last && last.sym_stop) || []).includes(x);
-         return `<button class="btn ${st ? 'off' : 'on'}" data-symstop="${esc(x)}" data-st="${st ? 1 : ''}" aria-pressed="${st}">${st ? '🚫 ' + esc(x) + ' blocked' : esc(x) + ' on'}</button>`; }).join('')}</div>` +
        `<div class="ctl"><label class="mu" style="align-self:center" for="addamt">Add money</label>` +
        `<input id="addamt" type="number" inputmode="numeric" min="1000" max="10000000" step="1000" value="100000" style="width:9em;min-height:42px">` +
        `<button class="btn" data-ctl="add">💰 Add to paper account</button><span class="mu" style="align-self:center">Capital ₹${f(p.capital, 0)} · trades are kept</span></div>`;
-  const sw = (window.stNow && window.stNow.strategies) || {};
-  const res = r => r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(r.win_pct, 0)}%</span>` : '<span class="mu">-</span>';
-  const blk = x => x.ready && (x.syms || []).length ? `<div class="blk">${x.syms.map(s => { const b = (x.blocked || []).includes(s);
-    return `<button class="btn ${b ? 'no' : ''}" data-sblk="${x.n}" data-sym="${esc(s)}" data-st="${b ? 1 : ''}" aria-pressed="${b}">${b ? '🚫 ' : ''}${esc(s)}</button>`; }).join('')}</div>` : '';
-  h += '<h3>Strategies <span class="mu" style="font-weight:400">· turn off the ones losing money. Tap an index name to block that strategy there (🚫 = blocked, paper and real). Off = no new entries; open trades still exit. Real money is on the 🔴 Live page.</span></h3>' +
-    `<div class="tw"><table class="stt"><tr><th>Strategy</th><th>Today</th><th>All paper trades</th><th>Paper &amp; alerts</th></tr>` +
-    (sw.list || []).map(x => `<tr class="${x.on && x.ready ? '' : 'dim'}"><td><b>${esc(x.short)}</b> ${esc(x.name)} ${(sw.live || []).includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}${blk(x)}</td><td>${res(x.today)}</td><td>${res(x.all)}</td><td>` +
-      (x.ready ? `<button class="btn ${x.on ? 'on' : 'off'}" data-strat="${x.n}" title="${x.on ? 'Click to stop new entries from this strategy' : 'Click to start it again'}">${x.on ? 'ON' : 'OFF'}</button>`
-               : `<button class="btn" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</td>' +
-      '</tr>').join('') +
-    '</table></div>' + (sw.s2_skip && sw.s2_skip.length ? `<p class="mu">S2 skips ${esc(sw.s2_skip.join(', '))}.</p>` : '');
   h += '<h3>Open trades</h3>' + (p.open.length ? '<div class="cards">' + p.open.map(x =>
     `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
     `<div>${when(x.t)} · ${esc(x.why)}</div><div>Spot entry ${f(x.spot_in)} · SL ${f(x.sl)} · Target ${f(x.tgt)}</div>` +
     `<div class="act">${x.selling ? '<button class="btn" disabled>Selling at the next price…</button>'
       : `<button class="btn" data-sell="${esc(x.sym)}" data-label="${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}">Sell now</button>`}</div></div>`).join('') + '</div>' : none);
-  const grp = (title, rows) => rows.length ? `<h3>${title}</h3><div class="cards">` + rows.map(g =>
-    `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
-    `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>' : '';
-  h += grp('By strategy', p.strategies || []) + grp('By setup', p.setups) + grp('By symbol', p.symbols);
+  const grp = (k, title, rows) => {                // closed until tapped; the choice is remembered on this device
+    if (!rows.length) return '';
+    const op = !!grpOpen[k], xs = [...rows].sort((a, b) => b.pnl - a.pnl), mx = Math.max(1, ...xs.map(g => Math.abs(g.pnl))), b = xs[0], w = xs[xs.length - 1];
+    return `<div class="grs"><button class="grh" data-grp="${k}" aria-expanded="${op}"><b>${title}</b> <span class="mu">${xs.length}</span>` +
+      `<span class="grx">${op ? '' : `Best: ${esc(b.name.replace(/ \(.*/, ''))} <b class="${pc(b.pnl)}">${rs(b.pnl)}</b>` + (xs.length > 1 ? ` · Worst: ${esc(w.name.replace(/ \(.*/, ''))} <b class="${pc(w.pnl)}">${rs(w.pnl)}</b>` : '')}</span>` +
+      `<span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>` + (op ? '<div class="grb">' + xs.map(g =>
+      `<div class="grr"><span>${esc(g.name)}<small>${g.n} trade${g.n === 1 ? '' : 's'} · ${f(g.win_pct, 0)}% wins</small></span><span class="bar"><i class="${g.pnl >= 0 ? 'w' : 'l'}" style="width:${Math.max(1, Math.abs(g.pnl) / mx * 100)}%"></i></span><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>`).join('') + '</div>' : '') + '</div>';
+  };
+  h += '<h3>All-time results <span class="mu" style="font-weight:400">· tap to show or hide</span></h3>' + grp('st', 'By strategy', p.strategies || []) + grp('se', 'By setup', p.setups) + grp('sy', 'By symbol', p.symbols);
   if ($('paper')._h !== h) {                     // don't redraw while reading / scrolling
     const box = $('addamt'), val = box && box.value, typing = box && document.activeElement === box;
     $('paper')._h = h; $('paper').innerHTML = h;
@@ -661,7 +713,7 @@ function showPause(p){
 $('bPause').onclick = async () => {
   if (pauseBusy) return;
   const on = !$('bPause').dataset.on;
-  if (on && !confirm('Pause new BUY calls?\n\nOpen trades still get their SL, target and exit alerts. Telegram will say calls are paused.')) return;
+  if (on && !confirm('Pause new BUY calls?\n\nOpen trades still get their SL, target and exit alerts.')) return;
   pauseBusy = true;
   try {
     const r = await fetch('/api/pause', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({on})});
@@ -848,7 +900,7 @@ async function post(url, body){
   if (!r.ok) throw new Error(d.error || "Couldn't do it. Try again.");
   return d;
 }
-$('paper').addEventListener('click', async e => {
+for (const id of ['stg', 'paper']) $(id).addEventListener('click', async e => {
   const sb = e.target.closest('[data-strat]');
   if (sb) {
     const n = +sb.dataset.strat, cur = ((window.stNow && window.stNow.strategies && window.stNow.strategies.list) || []).find(x => x.n === n), on = !(cur && cur.on);
@@ -859,13 +911,21 @@ $('paper').addEventListener('click', async e => {
     finally { sb.disabled = false; }
     return;
   }
+  const gh = e.target.closest('[data-grp]');
+  if (gh) {
+    const k = gh.dataset.grp; grpOpen[k] = k === 'sg' ? grpOpen.sg === false : !grpOpen[k];
+    store.set('groups', grpOpen);
+    renderPaper(window.stNow && window.stNow.paper);
+    const n = document.querySelector(`[data-grp=${k}]`); if (n) n.focus({preventScroll: true});
+    return;
+  }
   const sk = e.target.closest('[data-sblk]');
   if (sk) {
     const n = +sk.dataset.sblk, sym = sk.dataset.sym, on = !sk.dataset.st;
-    if (!confirm(on ? `Block S${n} on ${sym}?\n\nNo new trades there, paper or real. S${n} goes on elsewhere, and open trades still exit.`
-                    : `Allow S${n} on ${sym} again?\n\nPaper trades start again. If S${n} has real money ON, real orders can start again too.`)) return;
+    const real = ((window.stNow && window.stNow.strategies && window.stNow.strategies.live) || []).includes(n);
+    if (!on && real && !confirm(`Turn S${n} ON for ${sym}?\n\nS${n} has REAL MONEY on. If live trading is on, it can place real ${sym} orders.`)) return;
     sk.disabled = true;
-    try { await post('/api/stratblock', {n, sym, on}); tick(true); }
+    try { await post('/api/stratblock', {n, sym, on}); toast(`<b>S${n} ${esc(sym)} ${on ? 'OFF' : 'ON'}</b>${on ? ' · open trades still exit' : ''}`, on ? 'dn' : 'up'); await tick(true); }
     catch (err) { if (err.message != 'login') alert(err.message); }
     finally { sk.disabled = false; }
     return;
@@ -1180,23 +1240,139 @@ function tradeToasts(p){
   }
   seenOpen = now;
 }
-// ---- paper trades by date
-let ptSel = 'latest', ptSig = null, ptN = 0;                  // ptSel: latest, 0/1/2 days ago, 'week' or 'pick' (calendar)
+// ---- trade history: what happened today (or on other days), with filters
+let ptSel = 0, ptSig = null, ptN = 0, ptD = null, ptAll = false;   // ptSel: 0/1 days ago, 'week', 'all', 'latest' or 'pick' (calendar)
+const ptF = {res: 'all', sym: '', st: ''}, ptOpenIds = new Set();   // filters, and the trades whose details are open
 const ptIso = back => new Date(Date.now() + 198e5 - back * 864e5).toISOString().slice(0, 10);   // date in India
 const ptName = d => new Date(d + 'T00:00:00Z').toLocaleDateString('en-GB', {weekday:'short', day:'numeric', month:'short', timeZone:'UTC'});
+const ptMs = t => Date.parse(t.slice(0, 19) + 'Z');
+const ptSym = x => x.sym.split('-')[0];
+const ptSt = x => { const m = /^Strategy (\d+)/.exec(x.strategy || ''); return m ? 'S' + m[1] : /-S\d+$/.test(x.sym) ? x.sym.split('-').pop() : /-M$/.test(x.sym) ? 'By hand' : 'S1'; };
+const ptDay = x => (x.t_out || x.t).slice(0, 10);
+const ptHeld = (a, b) => { const m = Math.max(0, Math.round((b - a) / 6e4)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60 ? m % 60 + ' min' : ''); };
 function ptRange(){
   if (ptSel === 'latest') return null;
   if (ptSel === 'week') return [ptIso(6), ptIso(0)];
+  if (ptSel === 'all') return ['2020-01-01', ptIso(0)];
   if (ptSel === 'pick') return [$('ptFrom').value, $('ptTo').value];
   return [ptIso(ptSel), ptIso(ptSel)];
 }
 function ptHead(){
   const r = ptRange(), today = ptIso(0);
-  const h = [['latest', 'Latest 15'], [0, 'Today'], [1, 'Yesterday'], [2, 'Day before'], ['week', 'Last 7 days']].map(([k, t]) =>
-    `<button class="btn${ptSel === k ? ' on' : ''}" aria-pressed="${ptSel === k}" data-pt="${k}">${t}${typeof k === 'number' ? ' · ' + ptName(ptIso(k)) : ''}</button>`).join('');
+  const h = [[0, 'Today'], [1, 'Yesterday'], ['week', 'Last 7 days'], ['all', 'All days'], ['latest', 'Latest 15']].map(([k, t]) =>
+    `<button class="btn${ptSel === k ? ' on' : ''}" aria-pressed="${ptSel === k}" data-pt="${k}">${t}</button>`).join('');
   if ($('ptDays')._h !== h) { $('ptDays')._h = h; $('ptDays').innerHTML = h; }
   $('ptFrom').max = $('ptTo').max = today;
-  if (ptSel !== 'pick') { $('ptFrom').value = r ? r[0] : ''; $('ptTo').value = r ? r[1] : ''; }
+  if (ptSel !== 'pick') { $('ptFrom').value = r && ptSel !== 'all' ? r[0] : ''; $('ptTo').value = r && ptSel !== 'all' ? r[1] : ''; }
+}
+// the exit in plain words
+function ptExit(x){
+  const w = x.exit_why || '';
+  if (/^Stoploss at entry/.test(w)) return ['➖', 'Out at the entry price'];
+  if (/^Stoploss/.test(w)) return ['🛑', 'Stop-loss hit'];
+  if (/^Trailing|locked/i.test(w)) return ['🔒', x.pnl > 0 ? 'Moved stop hit, profit kept' : 'Moved stop hit'];
+  if (/^Profit|^Target/.test(w)) return x.pnl > 0 ? ['🎯', 'Profit booked'] : ['↩️', 'Exit signal'];
+  if (/^Square-off/.test(w)) return ['⏰', 'Closed at day end'];
+  if (/^Sold manually/.test(w)) return ['✋', 'Sold by you'];
+  if (/^Bias/.test(w)) return ['🔄', 'Trend turned'];
+  return ['•', w || 'Closed'];
+}
+// what the trade expected and what the index did
+function ptStory(x){
+  const up = x.side === 'CE', s = esc(ptSym(x));
+  const a = `Expected ${s} to go <b>${up ? 'UP ▲' : 'DOWN ▼'}</b>.`;
+  if (x.open || x.pts == null) return a;
+  const mv = x.pts * (up ? 1 : -1), t = Math.abs(mv) < .05 ? `${s} didn't move.` : `It went ${mv > 0 ? 'up' : 'down'} ${f(Math.abs(mv), 1)} points.`;
+  return a + ' ' + t + (x.pts > 0 && x.pnl <= 0 ? ' Right direction, but the option price and charges made it a loss.' : '');
+}
+function ptRow(x){
+  const id = String(x.id), op = ptOpenIds.has(id), [ic, ex] = x.open ? ['⏳', 'Still open'] : ptExit(x), t0 = x.t.slice(11, 16), t1 = x.open ? 'now' : x.t_out.slice(11, 16);
+  const kv = (k, v) => `<div><span>${k}</span><b>${v}</b></div>`;
+  let h = `<div class="tr ${x.open ? 'op' : x.pnl > 0 ? 'w' : 'l'}"><button class="trh" data-ptid="${esc(id)}" aria-expanded="${op}">` +
+    `<span class="trt">${t0}<br>${t1}</span><span class="trm"><b>${esc(ptSym(x))} ${esc(x.strike)} ${esc(x.opt || x.side)}</b> <span class="tag">${esc(ptSt(x))}</span>${x.short ? ' <span class="tag">SOLD FIRST</span>' : ''}` +
+    `<span class="trs">${ic} ${esc(ex)}${x.open ? '' : ' · ' + ptHeld(ptMs(x.t), ptMs(x.t_out))}</span></span>` +
+    `<b class="trp ${pc(x.pnl)}">${rs(x.pnl)}</b><i class="trc" aria-hidden="true">${op ? '▴' : '▾'}</i></button>`;
+  if (op) h += `<div class="trd"><p>${ptStory(x)}</p><div class="kv">` +
+    kv(`${esc(ptSym(x))} at entry`, f(x.spot_in, 1)) + (x.open ? '' : kv(`${esc(ptSym(x))} at exit`, f(x.spot_out, 1))) +
+    (x.prem_in != null ? kv('Option price', f(x.prem_in, 1) + (x.prem_out != null ? ' → ' + f(x.prem_out, 1) : '')) : '') +
+    kv('Stop-loss', f(x.sl, 1)) + (x.tgt != null ? kv('Target', f(x.tgt, 1)) : '') + kv('Quantity', esc(x.qty)) +
+    (x.charges != null ? kv('Charges', '₹' + f(x.charges, 0)) : '') + kv('Result based on', x.mode === 'LTP' ? 'real option price' : 'estimated option price') + '</div>' +
+    `<p><span class="mu">Why it bought:</span> ${esc(x.why)}</p>` + (x.open ? '' : `<p><span class="mu">Why it closed:</span> ${esc(x.exit_why)}</p>`) +
+    `<p class="mu">${esc(x.strategy || '')}</p></div>`;
+  return h + '</div>';
+}
+// one day: profit/loss adding up trade by trade
+function ptLine(rows, W){
+  if (rows.length < 2) return '';
+  const H = 170, L = 58, R = 12, T = 14, B = 24, s = [...rows].sort((a, b) => a.t_out < b.t_out ? -1 : 1);
+  let c = 0; const P = s.map(x => ({x, t: ptMs(x.t_out), v: c += x.pnl}));
+  const t0 = Math.min(...s.map(x => ptMs(x.t))), t1 = Math.max(P[P.length - 1].t, t0 + 6e4), lo = Math.min(0, ...P.map(p => p.v)), hi = Math.max(0, ...P.map(p => p.v)), sp = (hi - lo) || 1;
+  const X = t => L + (t - t0) / (t1 - t0) * (W - L - R), Y = v => T + (hi - v) / sp * (H - T - B), n1 = v => Math.round(v * 10) / 10;
+  let d = `M${n1(X(t0))} ${n1(Y(0))}`; P.forEach(p => { d += `H${n1(X(p.t))}V${n1(Y(p.v))}`; });
+  const hm = t => new Date(t).toISOString().slice(11, 16), lab = v => `<text x="${L - 8}" y="${n1(Y(v)) + 4}" text-anchor="end">${v ? rs(v) : '₹0'}</text>`;
+  const far = (a, b) => Math.abs(Y(a) - Y(b)) > 15, last = P[P.length - 1].v;
+  return `<h3>Running profit / loss <span class="mu" id="ptTip">· touch or hover a dot</span></h3><svg class="ptc" id="ptSvg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Running profit or loss, ends at ${rs(last)} after ${P.length} closed trades">` +
+    `<line x1="${L}" x2="${W - R}" y1="${n1(Y(0))}" y2="${n1(Y(0))}" class="z"/>${lab(0)}${hi > 0 && far(hi, 0) ? lab(hi) : ''}${lo < 0 && far(lo, 0) ? lab(lo) : ''}` +
+    `<text x="${L}" y="${H - 6}">${hm(t0)}</text><text x="${W - R}" y="${H - 6}" text-anchor="end">${hm(t1)}</text><path d="${d}"/>` +
+    P.map(p => `<g data-ptid="${esc(p.x.id)}" data-tip="${hm(p.t)} ${esc(ptSt(p.x))} ${esc(ptSym(p.x))} ${rs(p.x.pnl)} · total ${rs(p.v)}"><circle class="hit" cx="${n1(X(p.t))}" cy="${n1(Y(p.v))}" r="16"/><circle class="${p.x.pnl > 0 ? 'w' : 'l'}" cx="${n1(X(p.t))}" cy="${n1(Y(p.v))}" r="5"/></g>`).join('') + '</svg>';
+}
+// several days: one bar a day, tap it to open that day
+function ptBars(rows){
+  const g = {}; rows.forEach(x => { const k = ptDay(x); g[k] = (g[k] || 0) + x.pnl; });
+  const ds = Object.keys(g).sort(); if (ds.length < 2) return '';
+  const hi = Math.max(0, ...Object.values(g)), lo = Math.min(0, ...Object.values(g)), sp = (hi - lo) || 1, H = 110;
+  const k = v => Math.abs(v) >= 1e3 ? (v < 0 ? '-' : '+') + f(Math.abs(v) / 1e3, 1) + 'k' : rs(v).replace('₹', '');
+  return '<h3>Each day <span class="mu">· tap a day to open it</span></h3><div class="ptb">' + ds.map(d => { const v = g[d], h = Math.max(2, Math.abs(v) / sp * H);
+    return `<button data-ptday="${d}" title="${ptName(d)}: ${rs(v)}" aria-label="${ptName(d)}: ${rs(v)}"><b class="${pc(v)}">${k(v)}</b><span style="height:${H}px"><i class="${v >= 0 ? 'w' : 'l'}" style="top:${Math.round((v >= 0 ? (hi - v) / sp : hi / sp) * H)}px;height:${Math.round(h)}px"></i></span><small>${+d.slice(8)} ${ptName(d).split(' ').pop()}</small></button>`; }).join('') + '</div>';
+}
+function ptFilters(all){
+  const cnt = {all: all.length, win: all.filter(x => !x.open && x.pnl > 0).length, loss: all.filter(x => !x.open && x.pnl <= 0).length, open: all.filter(x => x.open).length};
+  if (ptF.res === 'open' && !cnt.open) ptF.res = 'all';
+  const uniq = fn => [...new Set(all.map(fn))].sort((a, b) => a.localeCompare(b, 'en', {numeric: true}));
+  const sy = uniq(ptSym), st = uniq(ptSt);
+  if (ptF.sym && !sy.includes(ptF.sym)) ptF.sym = '';
+  if (ptF.st && !st.includes(ptF.st)) ptF.st = '';
+  const sel = (k, t, xs) => `<select data-ptsel="${k}" aria-label="${t}"><option value="">${t}</option>${xs.map(x => `<option${ptF[k] === x ? ' selected' : ''}>${esc(x)}</option>`).join('')}</select>`;
+  const h = !all.length ? '' : [['all', 'All'], ['win', '✅ Won'], ['loss', '❌ Lost'], ['open', '⏳ Open']].filter(([k]) => k !== 'open' || cnt.open).map(([k, t]) =>
+    `<button class="btn${ptF.res === k ? ' on' : ''}" aria-pressed="${ptF.res === k}" data-ptres="${k}">${t} ${cnt[k]}</button>`).join('') + sel('sym', 'All indexes', sy) + sel('st', 'All strategies', st);
+  if ($('ptFil')._h !== h) { $('ptFil')._h = h; $('ptFil').innerHTML = h; }
+}
+function ptDraw(){
+  const d = ptD, r = ptRange(); if (!d) return;
+  const all = [...d.open.map(x => ({...x, open: true})), ...d.rows];
+  ptFilters(all);
+  const show = all.filter(x => (!ptF.sym || ptSym(x) === ptF.sym) && (!ptF.st || ptSt(x) === ptF.st) && (ptF.res === 'all' || (ptF.res === 'open' ? x.open : !x.open && (x.pnl > 0) === (ptF.res === 'win'))));
+  const done = show.filter(x => !x.open), op = show.filter(x => x.open), one = r && r[0] === r[1], today = one && r[0] === ptIso(0);
+  const title = !r ? 'Latest 15 closed trades' : ptSel === 'all' ? 'All days' : one ? (today ? 'Today, ' : '') + ptName(r[0]) : `${ptName(r[0])} to ${ptName(r[1])}`;
+  let h = `<div class="pth">${one && d.prev ? `<button class="btn" data-ptday="${d.prev}" aria-label="Earlier day with trades, ${ptName(d.prev)}">◀</button>` : ''}<b>${title}</b>${one && d.next ? `<button class="btn" data-ptday="${d.next}" aria-label="Later day with trades, ${ptName(d.next)}">▶</button>` : ''}</div>`;
+  if (!all.length)
+    h += `<p class="mu">No trades ${today ? 'yet today' : r ? 'on these dates' : 'yet'}.</p>` + (d.prev ? `<button class="btn" data-ptday="${d.prev}" style="min-height:42px;background:#1c2130">Show the last day with trades: ${ptName(d.prev)}</button>` : '');
+  else {
+    const sum = done.reduce((a, x) => a + x.pnl, 0), wins = done.filter(x => x.pnl > 0).length, by = [...done].sort((a, b) => b.pnl - a.pnl), b = by[0], w = by[by.length - 1];
+    const nm = x => `${esc(ptSt(x))} ${esc(ptSym(x))}`, oy = op.reduce((a, x) => a + (x.pnl || 0), 0);
+    h += `<div class="pts"><b class="${pc(sum)}">${rs(sum)}</b><div>${done.length} closed: <b class="up">${wins} won</b>, <b class="dn">${done.length - wins} lost</b>` +
+      (op.length ? ` · <b class="or">${op.length} open</b> (${rs(oy)} now)` : '') +
+      (b && b.pnl > 0 ? `<br>Best: ${nm(b)} <b class="up">${rs(b.pnl)}</b>` : '') + (w && w.pnl < 0 ? `${b && b.pnl > 0 ? ' · ' : '<br>'}Worst: ${nm(w)} <b class="dn">${rs(w.pnl)}</b>` : '') + '</div></div>';
+    if (done.length) h += `<div class="ptw" aria-hidden="true"><i style="flex:${wins}"></i><i class="l" style="flex:${done.length - wins}"></i></div>`;
+    h += one ? ptLine(done, Math.max(280, $('ptOut').clientWidth)) : ptBars(done);
+    const g = {}; done.forEach(x => { const k = ptSt(x); (g[k] = g[k] || {n: 0, w: 0, p: 0}); g[k].n++; g[k].w += x.pnl > 0; g[k].p += x.pnl; });
+    const gs = Object.entries(g).sort((a, b) => b[1].p - a[1].p), mx = Math.max(1, ...gs.map(([, v]) => Math.abs(v.p)));
+    if (gs.length > 1) h += '<h3>Which strategy made it <span class="mu">· tap to see only its trades</span></h3><div class="ptg">' + gs.map(([k, v]) =>
+      `<button data-ptst="${esc(k)}"><span>${esc(k)}</span><span class="bar"><i class="${v.p >= 0 ? 'w' : 'l'}" style="width:${Math.max(1, Math.abs(v.p) / mx * 100)}%"></i></span><b class="${pc(v.p)}">${rs(v.p)}</b><small>${v.w} of ${v.n} won</small></button>`).join('') + '</div>';
+    h += '<h3>Trades <span class="mu">· newest first, tap one to see why</span></h3>';
+    if (!show.length) h += '<p class="mu">No trades match these filters.</p>';
+    show.sort((a, b) => (a.open === b.open ? 0 : a.open ? -1 : 1) || ((b.t_out || b.t) > (a.t_out || a.t) ? 1 : -1));
+    let day = '';
+    h += '<div class="trl">' + (ptAll ? show : show.slice(0, 12)).map(x => { const k = ptDay(x), hd = !one && k !== day ? `<div class="trg">${ptName(k)}</div>` : ''; day = k; return hd + ptRow(x); }).join('') + '</div>' +
+      (show.length > 12 ? `<button class="btn" data-ptmore style="min-height:42px;margin-top:8px;background:#1c2130">${ptAll ? 'Show fewer' : `Show all ${show.length} trades`}</button>` : '');
+  }
+  if ($('ptOut')._h !== h) {
+    const a = document.activeElement, id = a && $('ptOut').contains(a) && a.dataset.ptid;
+    const bar = () => $('ptOut').querySelector('.ptb'), key = JSON.stringify(r), x0 = bar() && $('ptOut')._k === key ? bar().scrollLeft : 1e6;
+    $('ptOut')._h = h; $('ptOut')._k = key; $('ptOut').innerHTML = h;
+    if (bar()) bar().scrollLeft = x0;                            // newest days first in view
+    if (id) { const n = [...$('ptOut').querySelectorAll('.trh')].find(z => z.dataset.ptid === id); if (n) n.focus({preventScroll: true}); }
+  }
 }
 async function loadTrades(force){
   const p = window.stNow && window.stNow.paper;
@@ -1208,44 +1384,40 @@ async function loadTrades(force){
   let d;
   try { d = await getJSON('/api/paper/trades' + (r ? `?from=${r[0]}&to=${r[1]}` : '')); } catch (e) { return; }
   if (n !== ptN) return;                                       // another day was picked meanwhile
-  if (d.error) { $('ptOut').innerHTML = `<p class="mu">${esc(d.error)}</p>`; return; }
-  ptSig = sig;
+  if (d.error) { ptD = null; $('ptOut')._h = null; $('ptOut').innerHTML = `<p class="mu">${esc(d.error)}</p>`; return; }
+  ptSig = sig; ptD = d;
   if (d.first) $('ptFrom').min = $('ptTo').min = d.first;
-  const s = d.stats, when = t => esc(t.slice(5, 16).replace('T', ' '));
-  const name = x => `${esc(x.sym)} ${esc(x.strike)} ${esc(x.side)}${x.mode ? ` <span class="tag">${esc(x.mode)}</span>` : ''}`;
-  const title = !r ? 'Latest closed trades' : r[0] === r[1] ? ptName(r[0]) : `${ptName(r[0])} to ${ptName(r[1])}`;
-  let h = `<h3>${title}</h3>`;
-  if (!d.rows.length && !d.open.length)
-    h += `<p class="mu">No trades ${r ? 'on these dates' : 'yet'}.</p>` + (d.prev ? `<button class="btn" data-ptday="${d.prev}" style="min-height:42px;background:#1c2130">Show the last day with trades: ${ptName(d.prev)}</button>` : '');
-  else {
-    h += '<div class="tiles">' + tile('Profit / loss', rs(s.pnl), pc(s.pnl)) + tile('Closed trades', s.n) +
-      tile('Wins / losses', `${s.wins} / ${s.n - s.wins}`) + tile('Win rate', s.win_pct == null ? '-' : f(s.win_pct, 0) + '%') +
-      (d.open.length ? tile('Still open', d.open.length, 'or') : '') + '</div>';
-    if (d.strategies.length) h += '<h3>By strategy</h3><div class="cards">' + d.strategies.map(g => `<div class="card"><div class="r"><b>${esc(g.name)}</b><b class="${pc(g.pnl)}">${rs(g.pnl)}</b></div>` +
-      `<div>${g.n} trades · ${f(g.win_pct, 0)}% wins</div></div>`).join('') + '</div>';
-    h += '<h3>Trades</h3><div class="cards">' + d.open.map(x => `<div class="card"><div class="r"><b>${name(x)} <span class="tag or">OPEN</span></b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
-        `<div>${when(x.t)} · still open</div><div>${esc(x.why)}</div></div>`).join('') +
-      d.rows.map(x => `<div class="card"><div class="r"><b>${name(x)}</b><b class="${pc(x.pnl)}">${rs(x.pnl)}</b></div>` +
-        `<div>${when(x.t)} → ${when(x.t_out)} · ${esc(x.exit_why)}</div><div>${esc(x.why)} · ${x.pts >= 0 ? '+' : ''}${f(x.pts, 1)} pts</div></div>`).join('') + '</div>';
-  }
-  if ($('ptOut')._h !== h) { $('ptOut')._h = h; $('ptOut').innerHTML = h; }
+  ptDraw();
 }
 $('ptr').addEventListener('click', e => {
-  const b = e.target.closest('[data-pt]'), g = e.target.closest('[data-ptday]');
-  if (b) ptSel = isNaN(b.dataset.pt) ? b.dataset.pt : +b.dataset.pt;
-  else if (g) { ptSel = 'pick'; $('ptFrom').value = $('ptTo').value = g.dataset.ptday; }
+  const q = s => e.target.closest(s), b = q('[data-pt]'), g = q('[data-ptday]'), fr = q('[data-ptres]'), st = q('[data-ptst]'), id = q('[data-ptid]');
+  if (b) { ptSel = isNaN(b.dataset.pt) ? b.dataset.pt : +b.dataset.pt; ptAll = false; }
+  else if (g) { ptAll = false; const k = g.dataset.ptday; if (k === ptIso(0)) ptSel = 0; else { ptSel = 'pick'; $('ptFrom').value = $('ptTo').value = k; } }
+  else if (fr) { ptF.res = fr.dataset.ptres; return ptDraw(); }
+  else if (st) { ptF.st = ptF.st === st.dataset.ptst ? '' : st.dataset.ptst; return ptDraw(); }
+  else if (q('[data-ptmore]')) { ptAll = !ptAll; return ptDraw(); }
+  else if (id) {
+    const k = id.dataset.ptid, dot = !id.classList.contains('trh');
+    if (dot) { ptOpenIds.add(k); ptAll = true; $('ptTip').textContent = '· ' + id.dataset.tip; } else ptOpenIds.has(k) ? ptOpenIds.delete(k) : ptOpenIds.add(k);
+    const tip = dot && $('ptTip').textContent; ptDraw();
+    if (dot) { $('ptTip').textContent = tip; const n = [...$('ptOut').querySelectorAll('.trh')].find(z => z.dataset.ptid === k); if (n) n.scrollIntoView({block: 'center'}); }
+    return;
+  }
   else return;
   loadTrades(true);
 });
+$('ptr').addEventListener('pointerover', e => { const g = e.target.closest('g[data-tip]'); if (g) $('ptTip').textContent = '· ' + g.dataset.tip; });
 $('ptr').addEventListener('change', e => {
+  if (e.target.dataset.ptsel) { ptF[e.target.dataset.ptsel] = e.target.value; return ptDraw(); }
   const a = $('ptFrom'), z = $('ptTo');
-  if (!a.value && !z.value) ptSel = 'latest';
+  if (!a.value && !z.value) ptSel = 0;
   else {
     if (!a.value || !z.value || (ptSel !== 'pick' && e.target === a) || a.value > z.value) a.value = z.value = e.target.value || a.value || z.value;
     ptSel = 'pick';
   }
   loadTrades(true);
 });
+window.addEventListener('resize', () => { if (tab === 'paper') ptDraw(); });
 setInterval(loadTrades, 2000);
 
 async function loadLimits(){

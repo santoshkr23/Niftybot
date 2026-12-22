@@ -508,6 +508,10 @@ class LiveDesk:
         if alert:
             self.send(text)
 
+    def tells(self, who):
+        """Telegram message for a changed setting? Not for the dashboard (TG_SETTINGS=1 sends them); it is always in the log."""
+        return who != "dashboard" or bool(self.cfg.get("TG_SETTINGS"))
+
     def enabled(self):
         return bool(self.broker) and self.state["on"]
 
@@ -554,7 +558,7 @@ class LiveDesk:
             self.state["lots"] = dict(self.lots(), **{sym: n})
             self.save()
         self.note(f"🔴 {sym}: " + (f"real orders now {n} lot{'s' if n > 1 else ''}" if n else "real money BLOCKED (paper goes on)")
-                  + f" ({who})")
+                  + f" ({who})", alert=self.tells(who))
 
     def limit(self, k):
         v = (self.state.get("limits") or {}).get(k)
@@ -571,7 +575,7 @@ class LiveDesk:
             self.state["limits"] = dict(self.state.get("limits") or {}, **{k: v})
             self.save()
         lab = LIVE_LIMITS[k][0]
-        self.note(f"🔴 Real money: {lab} is now " + ("off" if not v else f"₹{v:,}" if "₹" in lab else str(v)) + f" ({who})")
+        self.note(f"🔴 Real money: {lab} is now " + ("off" if not v else f"₹{v:,}" if "₹" in lab else str(v)) + f" ({who})", alert=self.tells(who))
 
     def start_time(self):
         """No new real buys before this time (set on the Live page, else LIVE_START_TIME)."""
@@ -591,7 +595,7 @@ class LiveDesk:
         with self.lock:
             self.state["limits"] = dict(self.state.get("limits") or {}, start=f"{t:%H:%M}")
             self.save()
-        self.note(f"🔴 Real money: no new buys before {t:%H:%M} ({who})")
+        self.note(f"🔴 Real money: no new buys before {t:%H:%M} ({who})", alert=self.tells(who))
 
     def day_stop(self, sym=None):
         """Why real trading is stopped for the rest of today by a day limit (all symbols, or this one), or None."""
@@ -615,7 +619,7 @@ class LiveDesk:
             self.state["strats"] = sorted(set(self.strats()) | {n} if on else set(self.strats()) - {n})
             self.save()
         self.note(f"🔴 Real money is now {'ON' if on else 'OFF'} for S{n} ({who}). Live strategies: "
-                  + (", ".join(f"S{x}" for x in self.strats()) or "none"))
+                  + (", ".join(f"S{x}" for x in self.strats()) or "none"), alert=self.tells(who))
 
     def set(self, on=None, auto=None, who="dashboard"):
         if not self.broker:

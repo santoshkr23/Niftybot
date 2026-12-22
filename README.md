@@ -436,7 +436,7 @@ filtered setup the video picked for its range length:
 | S11 | 30-min retest: break, close back inside, close past the same side again | range <= 0.5 %, entry within 60 min of the first break | about 6,487 points |
 | S12 | 5-min reversal: break, back inside, close past the other side (trade that way) | entry before 12:00 | 599 trades, about 5,424 points |
 
-Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (all four indexes), `LIVE_GROWW_SYMBOLS` (NIFTY: real money only there, the others stay on paper), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
+Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (all four indexes), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
 
 **Blocks** (dashboard, Intraday page; saved in `pause.json`, they survive restarts): the **Strategies** list at the top
 has an ON/OFF switch for each index under each strategy, for example S2 on NIFTY. The **All strategies** row stops a whole index. Both stop new paper and

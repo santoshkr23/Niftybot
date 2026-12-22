@@ -440,11 +440,6 @@ class Kite:
                 and x.get("transaction_type") == "SELL" and x.get("product") == "MIS"]
 
 
-def paper_only(cfg, n, sym):
-    """S10-S12 trade real money only on LIVE_GROWW_SYMBOLS; their other indexes are paper."""
-    return n in (10, 11, 12) and sym not in cfg.get("LIVE_GROWW_SYMBOLS", {"NIFTY"})
-
-
 # ------------------------------------------------------------ Dhan keys added from the desktop app
 def keys_path(data_dir):
     return os.path.join(data_dir, "dhan_keys.json")
@@ -729,7 +724,7 @@ class LiveDesk:
     # ---- called by the bot (price thread): never waits for the broker
     def on_signal(self, bot, tr):
         n = getattr(bot, "strat", 1)
-        if n not in self.strats() or bot.name not in KITE_EXCH or paper_only(self.cfg, n, bot.name):
+        if n not in self.strats() or bot.name not in KITE_EXCH:
             return
         why = self.blocked(bot.name)
         if why:

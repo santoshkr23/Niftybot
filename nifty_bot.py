@@ -253,8 +253,6 @@ CFG = {
     "STRATEGY11": E("STRATEGY11", "1") == "1",           # 30-min range retest: range <= 0.5 %, entry within 60 min of the first break
     "STRATEGY12": E("STRATEGY12", "1") == "1",           # 5-min range reversal: entry before 12:00
     "GROWW_SYMBOLS": {x.strip().upper() for x in E("GROWW_SYMBOLS", "NIFTY,BANKNIFTY,FINNIFTY,SENSEX").split(",") if x.strip()},
-    # real money of S10-S12 only on these; on the other indexes they stay on paper
-    "LIVE_GROWW_SYMBOLS": {x.strip().upper() for x in E("LIVE_GROWW_SYMBOLS", "NIFTY").split(",") if x.strip()},
     "GROWW_PCT": float(E("GROWW_PCT", "0.5")),           # range size split, % of the day's open
     "GROWW_NOON": dt.time(*map(int, E("GROWW_NOON", "12:00").split(":"))),
     "GROWW_RETEST_MIN": int(E("GROWW_RETEST_MIN", "60")),
@@ -1624,7 +1622,7 @@ def strat_list(paper=None):
                 if n:
                     by.setdefault(n, {})[key] = {"n": g["n"], "pnl": g["pnl"], "win_pct": g["win_pct"]}
     return [{"n": n, "short": a, "name": b, "on": strat_on(n), "ready": not k or bool(CFG[k]),
-             "syms": strat_syms(n), "paper_syms": [s for s in strat_syms(n) if broker.paper_only(CFG, n, s)], "blocked": [s for a, s in strat_blocks() if a == n],
+             "syms": strat_syms(n), "blocked": [s for a, s in strat_blocks() if a == n],
              "setting": k, "today": by.get(n, {}).get("strategies_today"), "all": by.get(n, {}).get("strategies")}
             for n, (a, b, k) in STRATS.items()]
 
@@ -5883,7 +5881,7 @@ def start_web():
             return jsonify({"error": "login"}), 401
         d = LIVE.view() if LIVE else {"broker": None}
         d["sl_lock"] = sl_lock_view()
-        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"], "blocked": x["blocked"], "paper_syms": x["paper_syms"]} for x in strat_list()]
+        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"], "blocked": x["blocked"]} for x in strat_list()]
         return send(d)
 
     def live_do(fn):

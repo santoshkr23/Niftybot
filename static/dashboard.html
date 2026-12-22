@@ -531,11 +531,11 @@ const pc = x => x == null ? 'mu' : x > 0 ? 'up' : x < 0 ? 'dn' : 'mu';
 const tile = (k, v, c) => `<div class="tile"><span>${k}</span><b class="${c || 'w'}">${v}</b></div>`;
 
 const grpOpen = store.get('groups', {}) || {};
-// ---- strategies: on top of the Intraday page, best earner first, each index is a switch
+// ---- strategies: on top of the Intraday page, S1 to S12, each index is a switch
 function renderStrats(){
   const sw = (window.stNow && window.stNow.strategies) || {}, stop = (last && last.sym_stop) || [], syms = (last && last.symbols) || [], live = sw.live || [];
   if (!sw.list) return;
-  const op = grpOpen.sg !== false, val = x => x.ready ? (x.all ? x.all.pnl : 0) : -1e12, xs = [...sw.list].sort((a, b) => val(b) - val(a) || a.n - b.n);
+  const op = grpOpen.sg !== false, xs = [...sw.list].sort((a, b) => a.n - b.n);
   const res = (t, r) => `<div><span>${t}</span>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <small>${r.n} · ${f(r.win_pct, 0)}%</small>` : '<b class="mu">-</b>'}</div>`;
   const chip = (at, s, on, lock) => `<button class="sw ${on ? 'on' : ''}" ${at} aria-pressed="${on}" aria-label="${esc(s)} ${on ? 'on' : 'off'}" ${lock ? 'disabled title="Off for all strategies, see the top row"' : ''}><i></i>${esc(s)} <b>${on ? 'ON' : 'OFF'}</b></button>`;
   let h = `<div class="grs"><button class="grh" data-grp="sg" aria-expanded="${op}"><b>Strategies</b><span class="grx">${op ? 'Tap an index to turn it on or off. Off = no new trades there, paper or real; open trades still exit.' : `${xs.filter(x => x.on && x.ready).length} of ${xs.length} on`}</span><span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>`;
@@ -546,7 +546,7 @@ function renderStrats(){
       `<div class="sgv">${res('Today', x.today)}${res('All paper trades', x.all)}</div>` +
       (x.ready ? `<button class="sw big ${x.on ? 'on' : ''}" data-strat="${x.n}" aria-pressed="${x.on}" aria-label="${esc(x.short)} whole strategy ${x.on ? 'on' : 'off'}"><i></i><b>${x.on ? 'ON' : 'OFF'}</b></button>`
                : `<button class="sw big" disabled title="Set ${esc(x.setting)}=1 in nifty-bot.env">off in settings</button>`) + '</div>').join('') +
-    `<p class="mu sgf">Best earner first. ON / OFF on the right is the whole strategy. Real money is chosen on the 🔴 Live page.</p>`;
+    `<p class="mu sgf">ON / OFF on the right is the whole strategy. Real money is chosen on the 🔴 Live page.</p>`;
   h += '</div>';
   if ($('stg')._h !== h) {
     const a = document.activeElement, key = a && $('stg').contains(a) && ['data-sblk', 'data-sym', 'data-symstop', 'data-strat', 'data-grp'].filter(k => a.hasAttribute(k)).map(k => `[${k}="${a.getAttribute(k)}"]`).join('');

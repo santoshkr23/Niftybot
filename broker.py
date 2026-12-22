@@ -574,6 +574,9 @@ class LiveDesk:
         if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= LIVE_MAX_LOTS:
             raise BrokerError(f"Lots must be 0 to {LIVE_MAX_LOTS}")
         with self.lock:
+            old = self.lots()[sym]
+            if old and not n:                              # switching the index on again brings these lots back
+                self.state["lots_was"] = dict(self.state.get("lots_was") or {}, **{sym: old})
             self.state["lots"] = dict(self.lots(), **{sym: n})
             self.save()
         self.note(f"🔴 {sym}: " + (f"real orders now {n} lot{'s' if n > 1 else ''}" if n else "real money BLOCKED (paper goes on)")
@@ -639,6 +642,20 @@ class LiveDesk:
             self.save()
         self.note(f"🔴 Real money is now {'ON' if on else 'OFF'} for S{n} ({who}). Live strategies: "
                   + (", ".join(f"S{x}" for x in self.strats()) or "none"), alert=self.tells(who))
+
+    def syms_off(self, n):
+        """Indexes on which Strategy n places no real orders (switched off on the Live page; its paper trades go on)."""
+        v = (self.state.get("strat_off") or {}).get(str(n))
+        return [s for s in KITE_EXCH if s in v] if isinstance(v, list) else []
+
+    def set_strat_sym(self, n, sym, on, who="dashboard"):
+        if n not in LIVE_CAN or sym not in KITE_EXCH:
+            raise BrokerError(f"S{n} can't trade real money on {sym}")
+        with self.lock:
+            off = set(self.syms_off(n)) - {sym} if on else set(self.syms_off(n)) | {sym}
+            self.state["strat_off"] = dict(self.state.get("strat_off") or {}, **{str(n): sorted(off)})
+            self.save()
+        self.note(f"🔴 S{n} {sym}: real money {'ON' if on else 'OFF'} ({who})", alert=self.tells(who))
 
     def set(self, on=None, auto=None, who="dashboard"):
         if not self.broker:
@@ -724,7 +741,7 @@ class LiveDesk:
     # ---- called by the bot (price thread): never waits for the broker
     def on_signal(self, bot, tr):
         n = getattr(bot, "strat", 1)
-        if n not in self.strats() or bot.name not in KITE_EXCH:
+        if n not in self.strats() or bot.name not in KITE_EXCH or bot.name in self.syms_off(n):
             return
         why = self.blocked(bot.name)
         if why:
@@ -754,6 +771,8 @@ class LiveDesk:
         b = bot_lookup(sig.get("pkey", sig["sym"]))
         if not b or not b.trade or b.trade["t"].isoformat() != sig["t"]:
             raise BrokerError("The bot's trade has already closed")
+        if sig["sym"] in self.syms_off(sig.get("strat", 1)):
+            raise BrokerError(f"S{sig.get('strat', 1)} {sig['sym']} is switched off for real money")
         why = self.blocked(sig["sym"])
         if why:
             raise BrokerError(why)
@@ -1400,6 +1419,7 @@ class LiveDesk:
         if pend and now_ist() > dt.datetime.fromisoformat(pend["until"]):
             pend = None
         return {"broker": self.broker.name if self.broker else None, "status": self.status_text, "on": s["on"], "auto": s["auto"], "strats": self.strats(), "lots": self.lots(), "max_lots": LIVE_MAX_LOTS,
+                "lots_was": s.get("lots_was") or {}, "strat_off": {n: self.syms_off(n) for n in LIVE_CAN},
                 "limits": [{"key": k, "label": lab, "min": lo, "max": hi, "value": self.limit(k)} for k, (lab, lo, hi) in LIVE_LIMITS.items()],
                 "day_stop": self.day_stop(), "start": f"{self.start_time():%H:%M}", "sym_stops": {s: self.day_stop(s) for s in KITE_EXCH if self.day_stop(s) and not self.day_stop()}, "can": list(LIVE_CAN), "results": self.results(),
                 "pending": pend, "open": [p for p in s["positions"] if p["status"] in ("open", "entering")],

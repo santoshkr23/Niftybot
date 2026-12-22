@@ -532,12 +532,13 @@ const tile = (k, v, c) => `<div class="tile"><span>${k}</span><b class="${c || '
 
 const grpOpen = store.get('groups', {}) || {};
 // ---- strategies: on top of the Intraday page, S1 to S12, each index is a switch
+const swChip = (at, s, on, why) => `<button class="sw ${on ? 'on' : ''}" ${at} aria-pressed="${on}" aria-label="${esc(s)} ${on ? 'on' : 'off'}" ${why ? `disabled title="${esc(why)}"` : ''}><i></i>${esc(s)} <b>${on ? 'ON' : 'OFF'}</b></button>`;
 function renderStrats(){
   const sw = (window.stNow && window.stNow.strategies) || {}, stop = (last && last.sym_stop) || [], syms = (last && last.symbols) || [], live = sw.live || [];
   if (!sw.list) return;
   const op = grpOpen.sg !== false, xs = [...sw.list].sort((a, b) => a.n - b.n);
   const res = (t, r) => `<div><span>${t}</span>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <small>${r.n} · ${f(r.win_pct, 0)}%</small>` : '<b class="mu">-</b>'}</div>`;
-  const chip = (at, s, on, lock) => `<button class="sw ${on ? 'on' : ''}" ${at} aria-pressed="${on}" aria-label="${esc(s)} ${on ? 'on' : 'off'}" ${lock ? 'disabled title="Off for all strategies, see the top row"' : ''}><i></i>${esc(s)} <b>${on ? 'ON' : 'OFF'}</b></button>`;
+  const chip = (at, s, on, lock) => swChip(at, s, on, lock && 'Off for all strategies, see the top row');
   let h = `<div class="grs"><button class="grh" data-grp="sg" aria-expanded="${op}"><b>Strategies</b><span class="grx">${op ? 'Tap an index to turn it on or off. Off = no new trades there, paper or real; open trades still exit.' : `${xs.filter(x => x.on && x.ready).length} of ${xs.length} on`}</span><span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>`;
   if (op) h += `<div class="sgr all"><div class="sgn"><b>All strategies</b><div class="sws">${syms.map(s => chip(`data-symstop="${esc(s)}" data-st="${stop.includes(s) ? 1 : ''}"`, s, !stop.includes(s))).join('')}</div></div></div>` +
     xs.map(x => `<div class="sgr ${x.on && x.ready ? '' : 'dim'}"><div class="sgn"><b>${esc(x.short)}</b> ${esc(x.name)} ${live.includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}` +
@@ -744,12 +745,33 @@ async function saveLock(b, box, done){
 }
 
 // ---- LIVE trading (real money)
+let lvD = null;
+function liveStrats(d, R){                         // the same panel as on the Intraday page, but for real orders
+  const op = grpOpen.lsg !== false, lots = d.lots || {}, off = d.strat_off || {}, stop = (last && last.sym_stop) || [];
+  const xs = [...d.list].sort((a, b) => a.n - b.n), real = x => d.can.includes(x.n) && d.strats.includes(x.n);
+  const res = (t, n, v, x) => `<div><span>${t}</span>${n ? `<b class="${pc(v)}">${rs(v)}</b> <small>${x}</small>` : '<b class="mu">-</b>'}</div>`;
+  let h = `<div class="grs"><button class="grh" data-lgrp aria-expanded="${op}"><b>Strategies: real money</b><span class="grx">${op ? 'Tap an index to turn its real orders on or off. Paper trades go on; an open real trade is still sold.' : esc(xs.filter(real).map(x => x.short).join(', ') || 'none') + ' on'}</span><span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>`;
+  if (!op) return h + '</div>';
+  h += `<div class="sgr all"><div class="sgn"><b>All strategies</b><div class="sws">${Object.keys(lots).map(s => s === 'CRUDEOIL' && !d.mcx ? swChip('', s, false, 'Off by LIVE_MCX=0 in nifty-bot.env') :
+    swChip(`data-lsym="${esc(s)}"`, s + (lots[s] ? ` · ${lots[s]} lot${lots[s] > 1 ? 's' : ''}` : ''), !!lots[s])).join('')}</div></div></div>`;
+  h += xs.map(x => {
+    const can = d.can.includes(x.n), on = real(x), r = R[x.n];
+    const note = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'off on the Intraday page: no signals, so no real orders' : '';
+    return `<div class="sgr ${on && x.ready && x.on ? '' : 'dim'}"><div class="sgn"><b>${esc(x.short)}</b> ${esc(x.name)} ${on ? '<span class="tag dn">REAL MONEY</span>' : ''}${note ? ` <span class="${on ? 'or' : 'mu'}">${note}</span>` : ''}` +
+      (can && x.ready ? `<div class="sws">${(x.syms || []).filter(s => s in lots).map(s => {
+        const why = !lots[s] ? 'No real money on this index, see the top row' : stop.includes(s) ? 'Off for all strategies on the Intraday page' : (x.blocked || []).includes(s) ? 'Off on the Intraday page' : '';
+        return swChip(`data-lss="${x.n}" data-sym="${esc(s)}"`, s, !why && !(off[x.n] || []).includes(s), why); }).join('')}</div>` : '') + '</div>' +
+      `<div class="sgv">${res('Today', r && r.today_n, r && r.today_pnl, r && r.today_n)}${res('All real trades', r && r.n, r && r.pnl, r && `${r.n} · ${f(100 * r.wins / r.n, 0)}%`)}</div>` +
+      (can ? `<button class="sw big ${on ? 'on' : ''}" data-lstrat="${x.n}" aria-pressed="${on}" aria-label="${esc(x.short)} real money ${on ? 'on' : 'off'}"><i></i><b>${on ? 'ON' : 'OFF'}</b></button>` : '<button class="sw big" disabled>paper</button>') + '</div>';
+  }).join('');
+  return h + '<p class="mu sgf">ON / OFF on the right is the whole strategy. One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p></div>';
+}
 let lvAt = 0, lvHtml = '';
 async function loadLive(force){
   if (tab !== 'live' || (!force && Date.now() - lvAt < 5e3)) return;
   lvAt = Date.now();
   let d;
-  try { d = await getJSON('/api/live'); } catch (e) { return; }
+  try { d = lvD = await getJSON('/api/live'); } catch (e) { return; }
   const m = v => v == null ? '-' : '₹' + f(v);
   let h = '<div class="lv"><h2>🔴 LIVE TRADING: real money</h2>';
   if (!d.broker) {
@@ -773,6 +795,7 @@ async function loadLive(force){
     h += '<div class="tiles">' + tile(`Today (${d.today.trades})`, rs(d.today.pnl), pc(d.today.pnl)) + tile(`All real trades (${N})`, rs(sum('pnl')), pc(sum('pnl'))) +
       tile('Win rate', N ? f(100 * sum('wins') / N, 0) + '%' : '-') + tile('Open now', d.open.length) + '</div>';
     const LN = {NIFTY: 'NIFTY', BANKNIFTY: 'BANKNIFTY', FINNIFTY: 'FINNIFTY', SENSEX: 'SENSEX', CRUDEOIL: 'CRUDE'};
+    h += liveStrats(d, R);
     h += '<h3>Lots per index</h3><p class="mu">Lots for each real order. <b>0 = blocked</b>: no real money on that index, its paper trades go on. ' +
       'These are the most lots per order: if the account is short, the bot buys fewer (never more), and if even 1 lot doesn\'t fit it picks a cheaper strike (ITM, then ATM, then 1 OTM).</p><div class="tw"><table class="stt"><tr><th>Index</th><th>Real lots</th></tr>' +
       Object.entries(d.lots || {}).map(([s, n]) => `<tr class="${n ? '' : 'dim'}"><td><b>${esc(LN[s] || s)}</b>${s === 'CRUDEOIL' && !d.mcx ? '<br><span class="mu">also off by LIVE_MCX=0</span>' : ''}</td>` +
@@ -785,15 +808,7 @@ async function loadLive(force){
       `</div><div class="row"><button class="btn" data-live="limits">Save limits</button><span class="mu">Today: <b class="${pc(d.today.pnl)}">${rs(d.today.pnl)}</b> · ${d.today.trades} real trades · ${d.today.losses} losing` +
       `${d.day_stop ? ` · <b class="or">stopped: ${esc(d.day_stop)}</b>` : ''}</span></div>`;
     h += lockBox(d.sl_lock, (d.lots || {}).NIFTY);
-    h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
-      '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
-        const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
-        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : (x.blocked || []).length ? 'blocked on ' + x.blocked.join(', ') + ' (Intraday page)' : '';
-        return `<tr class="${can && on && x.ready && x.on ? '' : 'dim'}"><td>${can ? `<button class="btn ${on ? 'real' : ''}" aria-pressed="${on}" data-lstrat="${x.n}">${on ? 'ON' : 'OFF'}</button>` : '<span class="mu">-</span>'}</td>` +
-          `<td><b>${esc(x.short)}</b> ${esc(x.name)}${why ? `<br><span class="${on ? 'or' : 'mu'}">${why}</span>` : ''}</td>` +
-          `<td>${r && r.today_n ? `<b class="${pc(r.today_pnl)}">${rs(r.today_pnl)}</b> <span class="mu">${r.today_n}</span>` : '<span class="mu">-</span>'}</td>` +
-          `<td>${r ? `<b class="${pc(r.pnl)}">${rs(r.pnl)}</b> <span class="mu">${r.n} · ${f(100 * r.wins / r.n, 0)}%</span>` : '<span class="mu">-</span>'}</td></tr>`;
-      }).join('') + '</table></div><h3>Open real trades</h3>';
+    h += '<h3>Open real trades</h3>';
     h += d.open.length ? '<div class="cards" style="margin-top:8px">' + d.open.map(p =>
       `<div class="card"><div class="r"><b>S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}</b><b>${p.status === 'entering' ? 'checking the buy…' : 'bought ' + m(p.avg_in)}</b></div>` +
       (p.status === 'open' && p.px_t ? (v => `<div class="r"><span>Now ${m(p.last_px)} <span class="mu">at ${esc(p.px_t.slice(11, 19))}</span></span><b class="${pc(v)}">${rs(v)}</b></div>`)(
@@ -813,6 +828,33 @@ setInterval(loadLive, 2000);
 $('live').addEventListener('click', async e => {
   const lk = e.target.closest('[data-locksave]');
   if (lk) return saveLock(lk, $('live'), () => { lvHtml = ''; loadLive(true); });
+  if (e.target.closest('[data-lgrp]')) {
+    grpOpen.lsg = grpOpen.lsg === false; store.set('groups', grpOpen);
+    await loadLive(true);
+    const n = $('live').querySelector('[data-lgrp]'); if (n) n.focus({preventScroll: true});
+    return;
+  }
+  const lx = e.target.closest('[data-lss]');
+  if (lx) {
+    const n = +lx.dataset.lss, sym = lx.dataset.sym, on = lx.getAttribute('aria-pressed') !== 'true';
+    if (on && lvD && lvD.strats.includes(n) && !confirm(`REAL MONEY. Turn S${n} ON for ${sym}?\n\nWhen live trading is on, it can place real ${sym} orders.`)) return;
+    lx.disabled = true;
+    try { await post('/api/live/stratsym', {n, sym, on, confirm: on ? 'LIVE' : ''}); toast(`<b>S${n} ${esc(sym)} real money ${on ? 'ON' : 'OFF'}</b>`, on ? 'up' : 'dn'); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { lx.disabled = false; loadLive(true); }
+    return;
+  }
+  const li = e.target.closest('[data-lsym]');
+  if (li) {
+    const sym = li.dataset.lsym, on = li.getAttribute('aria-pressed') !== 'true', n = on ? ((lvD && lvD.lots_was) || {})[sym] || 1 : 0;
+    if (on ? prompt(`REAL MONEY. Turn ${sym} ON with ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`) !== 'LIVE'
+           : !confirm(`Turn real money OFF for ${sym}, all strategies?\n\nIts paper trades go on. An open real trade is still sold by the bot.`)) return;
+    li.disabled = true;
+    try { await post('/api/live/lots', {sym, n, confirm: on ? 'LIVE' : ''}); }
+    catch (err) { if (err.message != 'login') alert(err.message); }
+    finally { li.disabled = false; loadLive(true); }
+    return;
+  }
   const ll = e.target.closest('[data-llots]');
   if (ll) {
     const sym = ll.dataset.llots, n = +ll.dataset.n;

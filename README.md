@@ -215,6 +215,7 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
    renews it by itself while it runs (kept in `dhan_token.json`), takes no new live trade with a token that ends before 15:30, and tells
    you on Telegram when you must create a new one.
 3. Open the dashboard's **🔴 Live** page. **Which strategies use real money:** S2 and S6 at first; switch each one ON or OFF there (you type `LIVE`).
+   Each strategy also has ON / OFF for each index, for real orders only. The top row is the whole index (0 lots = off).
    S3 (crude, gold) and S8 (sells options) are always paper only. One live position per index at a time: if S2 holds NIFTY, an S6 NIFTY signal
    is skipped. A strategy switched off on the Intraday page gives no signals, so it doesn't trade live either.
    **Turn LIVE on** (you type `LIVE`). Each BUY call then shows **Place LIVE order** for

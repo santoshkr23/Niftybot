@@ -5881,7 +5881,7 @@ def start_web():
             return jsonify({"error": "login"}), 401
         d = LIVE.view() if LIVE else {"broker": None}
         d["sl_lock"] = sl_lock_view()
-        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"], "blocked": x["blocked"]} for x in strat_list()]
+        d["list"] = [{"n": x["n"], "short": x["short"], "name": x["name"], "on": x["on"], "ready": x["ready"], "blocked": x["blocked"], "syms": x["syms"]} for x in strat_list()]
         return send(d)
 
     def live_do(fn):
@@ -5916,6 +5916,17 @@ def start_web():
             if on and b.get("confirm") != "LIVE":
                 raise broker.BrokerError("Not confirmed")
             LIVE.set_strat(n, on)
+        return live_do(go)
+
+    @app.route("/api/live/stratsym", methods=["POST"])
+    def live_strat_sym():
+        def go(b):
+            n, sym, on = b.get("n"), b.get("sym"), b.get("on")
+            if isinstance(n, bool) or not isinstance(n, int) or not isinstance(sym, str) or not isinstance(on, bool):
+                raise broker.BrokerError("bad request")
+            if on and b.get("confirm") != "LIVE":
+                raise broker.BrokerError("Not confirmed")
+            LIVE.set_strat_sym(n, sym, on)
         return live_do(go)
 
     @app.route("/api/live/limit", methods=["POST"])

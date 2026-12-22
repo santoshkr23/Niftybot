@@ -540,7 +540,7 @@ function renderStrats(){
   const chip = (at, s, on, lock) => `<button class="sw ${on ? 'on' : ''}" ${at} aria-pressed="${on}" aria-label="${esc(s)} ${on ? 'on' : 'off'}" ${lock ? 'disabled title="Off for all strategies, see the top row"' : ''}><i></i>${esc(s)} <b>${on ? 'ON' : 'OFF'}</b></button>`;
   let h = `<div class="grs"><button class="grh" data-grp="sg" aria-expanded="${op}"><b>Strategies</b><span class="grx">${op ? 'Tap an index to turn it on or off. Off = no new trades there, paper or real; open trades still exit.' : `${xs.filter(x => x.on && x.ready).length} of ${xs.length} on`}</span><span class="grv">${op ? 'Hide ▴' : 'Show ▾'}</span></button>`;
   if (op) h += `<div class="sgr all"><div class="sgn"><b>All strategies</b><div class="sws">${syms.map(s => chip(`data-symstop="${esc(s)}" data-st="${stop.includes(s) ? 1 : ''}"`, s, !stop.includes(s))).join('')}</div></div></div>` +
-    xs.map(x => `<div class="sgr ${x.on && x.ready ? '' : 'dim'}"><div class="sgn"><b>${esc(x.short)}</b> ${esc(x.name)} ${live.includes(x.n) ? '<span class="tag dn">REAL MONEY</span>' : '<span class="tag">paper only</span>'}` +
+    xs.map(x => `<div class="sgr ${x.on && x.ready ? '' : 'dim'}"><div class="sgn"><b>${esc(x.short)}</b> ${esc(x.name)} ${live.includes(x.n) ? `<span class="tag dn">REAL MONEY${(x.paper_syms || []).length ? ' · ' + esc(x.syms.filter(s => !x.paper_syms.includes(s)).join(', ') || 'none') + ' only' : ''}</span>` : '<span class="tag">paper only</span>'}` +
       (x.ready && (x.syms || []).length ? `<div class="sws">${x.syms.map(s => { const b = (x.blocked || []).includes(s), all = stop.includes(s);
         return chip(`data-sblk="${x.n}" data-sym="${esc(s)}" data-st="${b ? 1 : ''}"`, s, !b && !all, all); }).join('')}</div>` : '') + '</div>' +
       `<div class="sgv">${res('Today', x.today)}${res('All paper trades', x.all)}</div>` +
@@ -788,7 +788,7 @@ async function loadLive(force){
     h += '<h3>Strategies with real money</h3><p class="mu">One real trade per index at a time: while one strategy holds NIFTY, the others skip NIFTY.</p>' +
       '<div class="tw"><table class="stt"><tr><th>Real money</th><th>Strategy</th><th>Today</th><th>All real trades</th></tr>' + d.list.map(x => {
         const r = R[x.n], on = d.strats.includes(x.n), can = d.can.includes(x.n);
-        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : (x.blocked || []).length ? 'blocked on ' + x.blocked.join(', ') + ' (Intraday page)' : '';
+        const why = !can ? (x.n === 8 ? 'paper only: it sells options' : 'paper only: crude and gold') : !x.ready ? 'off in nifty-bot.env' : !x.on ? 'switched off on the Intraday page, so no signals' : (x.blocked || []).length ? 'blocked on ' + x.blocked.join(', ') + ' (Intraday page)' : (x.paper_syms || []).length ? 'on paper only: ' + x.paper_syms.join(', ') : '';
         return `<tr class="${can && on && x.ready && x.on ? '' : 'dim'}"><td>${can ? `<button class="btn ${on ? 'real' : ''}" aria-pressed="${on}" data-lstrat="${x.n}">${on ? 'ON' : 'OFF'}</button>` : '<span class="mu">-</span>'}</td>` +
           `<td><b>${esc(x.short)}</b> ${esc(x.name)}${why ? `<br><span class="${on ? 'or' : 'mu'}">${why}</span>` : ''}</td>` +
           `<td>${r && r.today_n ? `<b class="${pc(r.today_pnl)}">${rs(r.today_pnl)}</b> <span class="mu">${r.today_n}</span>` : '<span class="mu">-</span>'}</td>` +
@@ -796,11 +796,13 @@ async function loadLive(force){
       }).join('') + '</table></div><h3>Open real trades</h3>';
     h += d.open.length ? '<div class="cards" style="margin-top:8px">' + d.open.map(p =>
       `<div class="card"><div class="r"><b>S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}</b><b>${p.status === 'entering' ? 'checking the buy…' : 'bought ' + m(p.avg_in)}</b></div>` +
+      (p.status === 'open' && p.px_t ? (v => `<div class="r"><span>Now ${m(p.last_px)} <span class="mu">at ${esc(p.px_t.slice(11, 19))}</span></span><b class="${pc(v)}">${rs(v)}</b></div>`)(
+        (p.last_px - p.avg_in) * p.qty + (p.sold_val || 0) + (p.gone_val || 0) - p.avg_in * ((p.sold_part || 0) + (p.gone_part || 0))) : '') +
       `<div>Spot SL ${m(p.sl)} · target ${m(p.tgt)} · ${esc(p.t.slice(11, 16))}${p.sl_tag && p.sl_trig ? ' · backup stop at the broker ' + m(p.sl_trig) : ''}${p.sold_part ? ' · ⚠️ part sold' : ''}${p.want_exit ? ' · <b class="or">selling, the bot keeps trying</b>' : ''}</div>` +
       `<div class="act" style="gap:8px"><button class="btn gray" data-live="forget" data-id="${esc(p.id)}">Closed in app</button>` +
       `<button class="btn" data-live="exit" data-id="${esc(p.id)}">Exit now</button></div></div>`).join('') + '</div>' : '<p class="mu">No open live positions.</p>';
     h += '<h3>Last real trades</h3>' + (d.closed.length ? '' : '<p class="mu">None yet</p>');
-    h += d.closed.map(p => `<p>${esc(p.t.slice(5, 16).replace('T', ' '))} · S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}: <b class="${pc(p.pnl)}">${rs(p.pnl)}</b> <span class="mu">${esc(p.exit_why || '')}</span></p>`).join('');
+    h += d.closed.map(p => `<p>${esc(p.t.slice(5, 16).replace('T', ' '))} · S${esc(p.strat || 1)} · ${esc(p.qty)} × ${esc(p.inst.label)}: ${(p.gone || 0) > (p.gone_part || 0) ? '<b class="or">' + (p.avg_out ? rs(p.pnl) + ' (part of the sell price not known)' : 'sell price not known: check your broker app') + '</b>' : `<b class="${pc(p.pnl)}">${rs(p.pnl)}</b>`}${p.avg_out ? ` <span class="mu">${m(p.avg_in)} → ${m(p.avg_out)}</span>` : ''} <span class="mu">${esc(p.exit_why || '')}</span></p>`).join('');
     h += '<h3>Log</h3>' + d.log.map(x => `<div class="logl">${esc(x.t.slice(11, 16))} ${esc(x.text.replace(/<[^>]+>/g, ''))}</div>`).join('');
     h += '<p class="mu">Orders are LIMIT orders a little past the latest price. The bot keeps trying until a position is sold. A backup stop-loss waits at the broker in case the bot goes down, but a fast market can jump past it. Sell from here, not in the broker app. Keep that app open anyway. Not advice.</p></div>';
   }
@@ -922,7 +924,8 @@ for (const id of ['stg', 'paper']) $(id).addEventListener('click', async e => {
   const sk = e.target.closest('[data-sblk]');
   if (sk) {
     const n = +sk.dataset.sblk, sym = sk.dataset.sym, on = !sk.dataset.st;
-    const real = ((window.stNow && window.stNow.strategies && window.stNow.strategies.live) || []).includes(n);
+    const ss = (window.stNow && window.stNow.strategies) || {}, me = (ss.list || []).find(x => x.n === n) || {};
+    const real = (ss.live || []).includes(n) && !(me.paper_syms || []).includes(sym);
     if (!on && real && !confirm(`Turn S${n} ON for ${sym}?\n\nS${n} has REAL MONEY on. If live trading is on, it can place real ${sym} orders.`)) return;
     sk.disabled = true;
     try { await post('/api/stratblock', {n, sym, on}); toast(`<b>S${n} ${esc(sym)} ${on ? 'OFF' : 'ON'}</b>${on ? ' · open trades still exit' : ''}`, on ? 'dn' : 'up'); await tick(true); }

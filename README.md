@@ -228,11 +228,14 @@ It stays paused after a restart. Only the first ID in `TELEGRAM_CHAT_ID` can use
    checks what you really hold, so it never sells twice.
    **Backup stop-loss** (`LIVE_BACKUP_SL=1`): after each buy a stop-loss order waits at the broker, further away than the bot's own stop, in case
    the bot or the server goes down. The bot cancels it before it sells. It is a limit order: in a very fast fall it may not fill.
-   Sell from the dashboard, not in the broker app. If you did sell there, the bot notices, cancels the backup stop and stops tracking.
+   Once the bot's stop has moved to the entry or past it (trailing, SL lock, breakeven), the backup stop follows it up, at most once a minute.
+   Best sell from the dashboard. If you sell in the broker app, the bot notices, cancels the backup stop and takes the real sell price
+   from the broker's trade book of that day, so the profit or loss shows and counts for the day limits.
 6. Limits: `LIVE_MAX_TRADES_DAY`, `LIVE_MAX_LOSS_DAY`, `LIVE_MAX_ORDER_RS`, one position per index, nothing while calls are paused.
    Expiry-day alerts and stock option ideas never trade live.
 7. Kill switches: **EXIT ALL LIVE** and **Turn LIVE off** in the dashboard, `/exitall` and `/liveoff` in your private Telegram chat.
-8. P&L shown is before brokerage and taxes. Positions closed in the broker app: press **Closed in app** so the bot stops tracking them.
+8. P&L shown is before brokerage and taxes. Open real trades show their running profit. Closed one in the broker app and it still
+   shows? Press **Closed in app**: the bot stops tracking it and looks up the sell price.
 
 ## Desktop app (Windows / Mac): `Niftybot-desktop`
 A separate, private app with its own screens (Live, Paper, Broker keys, Settings). It uses this bot's API over an encrypted port:
@@ -419,7 +422,7 @@ low). The stop is the signal candle's low (PE: high), plus `S3_SL_PTS` extra poi
 day; a re-entry after an exit needs a new signal candle. `S3_CONFIRM=0` = the old rule (enter on the cross, stop at the
 other side of the range).
 
-### Strategies 10-12: Groww ORB (paper only)
+### Strategies 10-12: Groww ORB
 
 From the Backtested by Groww video "Opening Range Breakout Strategy Backtested on Nifty" (ORB part 1: 1,668 NIFTY
 sessions, Jan 2020 - Sep 2026, spot points before costs). The range is the high / low of the first 5 / 30 / 60 minutes
@@ -433,7 +436,7 @@ filtered setup the video picked for its range length:
 | S11 | 30-min retest: break, close back inside, close past the same side again | range <= 0.5 %, entry within 60 min of the first break | about 6,487 points |
 | S12 | 5-min reversal: break, back inside, close past the other side (trade that way) | entry before 12:00 | 599 trades, about 5,424 points |
 
-Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (NIFTY), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
+Settings: `STRATEGY10/11/12`, `GROWW_SYMBOLS` (all four indexes), `LIVE_GROWW_SYMBOLS` (NIFTY: real money only there, the others stay on paper), `GROWW_PCT` (0.5), `GROWW_NOON` (12:00), `GROWW_RETEST_MIN` (60).
 
 **Blocks** (dashboard, Intraday page; saved in `pause.json`, they survive restarts): the **Strategies** list at the top
 has an ON/OFF switch for each index under each strategy, for example S2 on NIFTY. The **All strategies** row stops a whole index. Both stop new paper and
@@ -445,5 +448,5 @@ changes and trades are always sent.
 **SL lock** (S10 and S11, not from the video; paper and real money): once a trade is up `SL_LOCK_AT` (Rs 2,500) a lot, its
 stop moves past the entry to lock `SL_LOCK_KEEP` (Rs 250) a lot, and from then on a touch sells it. The amounts are
 estimates (spot points x `DELTA` x lot size). Change them on the Paper or Live page (saved in `sl_lock.json`, which wins
-over `nifty-bot.env`); 0 = off. The backup stop at the broker stays where it was. `SL_LOCK_STRATS=10,11` picks the strategies.
+over `nifty-bot.env`); 0 = off. The backup stop at the broker follows it. `SL_LOCK_STRATS=10,11` picks the strategies.
 

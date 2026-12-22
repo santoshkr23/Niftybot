@@ -322,6 +322,16 @@ class Dhan:
         return sum(int(x.get("netQty") or 0) for x in d if str(x.get("securityId")) == str(inst["key"])
                    and x.get("exchangeSegment") == inst["exchange"] and x.get("productType") == "INTRADAY")
 
+    def sells(self, inst):
+        """Today's filled sells of this contract: [(order id, quantity, price, "YYYY-MM-DDTHH:MM:SS")], also those made in the app."""
+        d = self.call("GET", "/trades")
+        if not isinstance(d, list):
+            raise BrokerError("Dhan: no trade book in reply")
+        return [(str(x["orderId"]), int(x.get("tradedQuantity") or 0), float(x.get("tradedPrice") or 0),
+                 str(x.get("exchangeTime") or x.get("createTime") or "").replace(" ", "T")[:19]) for x in d
+                if str(x.get("securityId")) == str(inst["key"]) and x.get("exchangeSegment") == inst["exchange"]
+                and x.get("transactionType") == "SELL" and x.get("productType", "INTRADAY") == "INTRADAY"]
+
 
 class Kite:
     name, BASE = "Zerodha", "https://api.kite.trade"
@@ -419,6 +429,20 @@ class Kite:
             raise BrokerError("Zerodha: no positions in reply")
         return sum(int(x.get("quantity") or 0) for x in d["net"] if x.get("tradingsymbol") == inst["key"]
                    and x.get("exchange") == inst["exchange"] and x.get("product") == "MIS")
+
+    def sells(self, inst):
+        d = self.call("GET", "/trades")
+        if not isinstance(d, list):
+            raise BrokerError("Zerodha: no trade book in reply")
+        return [(str(x["order_id"]), int(x.get("quantity") or x.get("filled") or 0), float(x.get("average_price") or 0),
+                 str(x.get("fill_timestamp") or "").replace(" ", "T")[:19]) for x in d
+                if x.get("tradingsymbol") == inst["key"] and x.get("exchange") == inst["exchange"]
+                and x.get("transaction_type") == "SELL" and x.get("product") == "MIS"]
+
+
+def paper_only(cfg, n, sym):
+    """S10-S12 trade real money only on LIVE_GROWW_SYMBOLS; their other indexes are paper."""
+    return n in (10, 11, 12) and sym not in cfg.get("LIVE_GROWW_SYMBOLS", {"NIFTY"})
 
 
 # ------------------------------------------------------------ Dhan keys added from the desktop app
@@ -665,6 +689,8 @@ class LiveDesk:
         with self.lock:
             rows = [p for p in self.state["positions"] if p["status"] == "closed"]
         for p in rows:
+            if self.unpriced(p) > 0 and not self.result(p)[0]:
+                continue                                   # result not known: neither a win nor a loss
             g = out.setdefault(p.get("strat", 1), {"n": 0, "wins": 0, "pnl": 0.0, "today_n": 0, "today_pnl": 0.0})
             v = p.get("pnl") or 0.0
             g["n"] += 1
@@ -703,7 +729,7 @@ class LiveDesk:
     # ---- called by the bot (price thread): never waits for the broker
     def on_signal(self, bot, tr):
         n = getattr(bot, "strat", 1)
-        if n not in self.strats() or bot.name not in KITE_EXCH:
+        if n not in self.strats() or bot.name not in KITE_EXCH or paper_only(self.cfg, n, bot.name):
             return
         why = self.blocked(bot.name)
         if why:
@@ -805,17 +831,26 @@ class LiveDesk:
             raise BrokerError(f"can't tell if the order went through: {err}")
         return None
 
+    def own(self, oid):
+        """Remember an order of the bot, so it is never taken for a sell you made in the broker app."""
+        with self.lock:
+            ids = self.state.setdefault("oids", [])
+            if oid not in ids:
+                ids.append(oid)
+                del ids[:-300]
+        return oid
+
     def place(self, inst, side, qty, price, tag, **kw):
         """Place an order and return its id. If the reply is lost, look the order up instead of sending it again."""
         try:
-            return self.broker.place(inst, side, qty, price, tag, **kw)
+            return self.own(self.broker.place(inst, side, qty, price, tag, **kw))
         except Exception as e:  # noqa
             if getattr(e, "sure", False):
                 raise
             oid = self.locate(tag)
             if not oid:
                 raise BrokerError(f"order not sent: {e}", sure=True)
-            return oid
+            return self.own(oid)
 
     def final(self, oid):
         """Cancel what's left of an order and return its last status. Raises if it may still be working."""
@@ -972,14 +1007,14 @@ class LiveDesk:
                   + f"\nThe bot exits it with the paper trade: spot SL {p['sl']:,.2f}, target {p['tgt']:,.2f}")
 
     # ---- backup stop-loss order at the broker
-    def backup(self, p):
+    def backup(self, p, moved=None):
         """A stop-loss sell order that waits at the broker, in case the bot or the server goes down. It sits further away
-        than the bot's own stop, so normally the bot sells first and cancels it."""
+        than the bot's own stop, so normally the bot sells first and cancels it. moved: a new, higher trigger price."""
         inst = self.inst_of(p)
         if not self.cfg.get("LIVE_BACKUP_SL", True):
             return
         drop = min(max(abs(p["spot"] - p["sl"]) * 0.8, p["avg_in"] * 0.15), p["avg_in"] * 0.6)
-        trig = max(inst["tick"] * 2, round_tick(p["avg_in"] - drop, inst["tick"], up=False))
+        trig = moved or max(inst["tick"] * 2, round_tick(p["avg_in"] - drop, inst["tick"], up=False))
         price = max(inst["tick"], round_tick(trig * 0.9, inst["tick"], up=False))
         self.put(p, sl_tag=self.new_tag(), sl_trig=trig, sl_oid=None)
         try:
@@ -997,7 +1032,37 @@ class LiveDesk:
             else:
                 log.warning("backup stop: %s", e)
             return
-        self.note(f"🛟 Backup stop-loss at {self.broker.name}: sells {p['qty']} × {inst['label']} if the option falls to ₹{trig:,.2f}")
+        self.note(f"🛟 Backup stop-loss at {self.broker.name}{' moved up' if moved else ''}: sells {p['qty']} × {inst['label']} "
+                  f"if the option falls to ₹{trig:,.2f}", alert=not moved)
+
+    def watch(self, p):
+        """Every few seconds: the option's price now (running profit on the Live page). Once the bot's stop has moved to the
+        entry or past it, the backup stop follows it up, still a little further away, so the bot normally sells first."""
+        inst = self.inst_of(p)
+        try:
+            px = self.broker.ltp(inst)
+        except Exception as e:  # noqa
+            log.info("live price %s: %s", inst["label"], e)
+            return
+        if px <= 0:
+            return
+        p["last_px"], p["px_t"] = px, now_ist().isoformat(timespec="seconds")
+        d, now, old = 1 if p["side"] == "CE" else -1, p.get("spot_now"), p.get("sl_trig")
+        if not (now and old and p.get("sl_tag")) or p.get("want_exit") or (p["sl"] - p["spot"]) * d < 0 or \
+                time.time() < self.due.get("sl:" + p["id"], 0):
+            return
+        gap = max(0, (now - p["sl"]) * d)                  # index points left to the bot's stop; an option loses at most ~0.7 a point
+        trig = round_tick((px - 0.7 * gap) * 0.95, inst["tick"], up=False)
+        if trig < old * 1.05 or trig >= px:                # never down, and not for a small step
+            return
+        self.due["sl:" + p["id"]] = time.time() + 60
+        self.clear_backup(p)                               # raises if it may still be working: then no second one is placed
+        if p["qty"] <= 0:
+            self.close(p, f"Backup stop-loss at {self.broker.name}")
+            return
+        self.backup(p, trig)
+        if not p.get("sl_tag"):                            # refused: put the old one back
+            self.backup(p, old)
 
     def book(self, p, st, price):
         """Count what a sell order sold."""
@@ -1013,7 +1078,7 @@ class LiveDesk:
             return
         oid = p.get("sl_oid") or self.locate(p["sl_tag"])
         if oid:
-            p["sl_oid"] = oid
+            p["sl_oid"] = self.own(oid)
             st = self.final(oid)
             if p["status"] == "open":
                 self.book(p, st, p.get("sl_trig") or 0)
@@ -1024,13 +1089,15 @@ class LiveDesk:
 
     # ---- selling
     def close(self, p, why):
-        part, gone = p.get("sold_part", 0), p.get("gone", 0)
-        avg_out = p.get("sold_val", 0) / part if part else None
-        self.put(p, status="closed", qty=p.get("bought") or p["qty"] + part + gone, avg_out=avg_out, exit_why=why,
-                 t_out=now_ist().isoformat(timespec="seconds"), pnl=(avg_out - p["avg_in"]) * part if part else 0.0)
+        gone = p.get("gone", 0)
+        part, avg_out, pnl = self.result(p)
+        self.put(p, status="closed", qty=p.get("bought") or p["qty"] + p.get("sold_part", 0) + gone, avg_out=avg_out, exit_why=why,
+                 t_out=now_ist().isoformat(timespec="seconds"), pnl=pnl)
         self.due.pop(p["id"], None)
+        self.due.pop("sl:" + p["id"], None)
         self.told.pop(p["id"], None)
-        extra = f"\n{gone} were sold outside the bot, so they are not in this result." if gone else ""
+        left = gone - p.get("gone_part", 0)
+        extra = f"\nThe price of {left} sold in the broker app isn't known yet: the bot keeps looking." if left else ""
         if part:
             self.note(f"🔴 <b>LIVE SOLD</b> (S{p.get('strat', 1)}) {part} × {p['inst']['label']} at ₹{avg_out:,.2f} ({why})\n"
                       f"Result about <b>₹{p['pnl']:+,.0f}</b> before charges{extra}")
@@ -1041,6 +1108,66 @@ class LiveDesk:
         """Part or all of it was sold in the broker app: only `held` is left."""
         gone = p["qty"] - max(0, held)
         self.put(p, qty=p["qty"] - gone, gone=p.get("gone", 0) + gone)
+        self.price_sold(p)
+
+    @staticmethod
+    def result(p):
+        """(quantity sold at a known price, average price, profit before charges)."""
+        n = p.get("sold_part", 0) + p.get("gone_part", 0)
+        val = p.get("sold_val", 0) + p.get("gone_val", 0)
+        return n, val / n if n else None, val - p["avg_in"] * n if n else 0.0
+
+    @staticmethod
+    def unpriced(p):
+        """Quantity sold in the broker app whose price isn't known yet."""
+        return p.get("gone", 0) - p.get("gone_part", 0)
+
+    def price_sold(self, p):
+        """Look up what the quantity sold in the broker app was sold for. Returns the quantity found."""
+        want = self.unpriced(p)
+        if want <= 0:
+            return 0
+        try:
+            rows = self.broker.sells(self.inst_of(p))
+        except Exception as e:  # noqa
+            log.warning("LIVE: trade book: %s", e)
+            return 0
+        n = val = 0
+        with self.lock:
+            mine, used = set(self.state.get("oids", [])), self.state.setdefault("out_used", {})
+            seen = {}                                      # an order can fill in several trades
+            for oid, qty, px, t in sorted(rows, key=lambda r: r[3]):
+                before = seen.get(oid, 0)
+                seen[oid] = before + qty
+                if oid in mine or px <= 0 or (t and t < p["t"]):
+                    continue
+                k = min(seen[oid] - max(before, used.get(oid, 0)), want - n)
+                if k > 0:
+                    used[oid] = max(before, used.get(oid, 0)) + k
+                    n, val = n + k, val + k * px
+            if n:
+                for oid in list(used)[:-100]:
+                    del used[oid]
+                p.update(gone_part=p.get("gone_part", 0) + n, gone_val=p.get("gone_val", 0) + val)
+                self.save()
+        return n
+
+    def price_closed(self):
+        """Closed today with a sell in the broker app that has no price yet: keep looking, so its profit or loss counts."""
+        day = now_ist().date().isoformat()
+        with self.lock:
+            rows = [p for p in self.state["positions"] if p["status"] == "closed" and p["t"][:10] == day and self.unpriced(p) > 0]
+        for p in rows:
+            k = "px:" + p["id"]
+            if time.time() < self.due.get(k, 0):
+                continue
+            p["px_try"] = p.get("px_try", 0) + 1
+            self.due[k] = time.time() + min(300, 10 * p["px_try"])
+            if self.price_sold(p):
+                n, avg, pnl = self.result(p)
+                self.put(p, avg_out=avg, pnl=pnl)
+                self.note(f"🔴 LIVE: {n} × {p['inst']['label']} sold in the broker app at ₹{avg:,.2f}. "
+                          f"Result about <b>₹{pnl:+,.0f}</b> before charges")
 
     def exit(self, pid, why):
         """Sell a position. When something goes wrong it stays marked and maintain() tries again until it is sold."""
@@ -1063,7 +1190,7 @@ class LiveDesk:
         if p.get("sell_tag"):                              # an earlier sell whose result wasn't known
             oid = p.get("sell_oid") or self.locate(p["sell_tag"])
             if oid:
-                self.book(p, self.final(oid), p.get("sell_px", 0))
+                self.book(p, self.final(self.own(oid)), p.get("sell_px", 0))
             self.put(p, sell_tag=None, sell_oid=None)
         self.clear_backup(p)
         if p.get("retry") and p["qty"] > 0:                # after any trouble: never sell more than is really held
@@ -1110,6 +1237,7 @@ class LiveDesk:
         if not self.broker:
             return
         self.token_check()
+        self.price_closed()
         with self.lock:
             rows = [p for p in self.state["positions"] if p["status"] in ("open", "entering") or p.get("sl_tag")]
         for p in rows:
@@ -1156,6 +1284,8 @@ class LiveDesk:
                           "The bot still sells at its own stop.")
         # sold in the broker app? Then stop tracking and cancel the backup stop. Seen twice, so a slow reply can't fool us.
         p["short"] = p.get("short", 0) + 1 if self.broker.net_qty(self.inst_of(p)) < p["qty"] else 0
+        if not p["short"]:
+            self.watch(p)
         if p["short"] < 2:
             return
         p["short"] = 0
@@ -1167,7 +1297,7 @@ class LiveDesk:
             self.close(p, "Sold outside the bot" if p.get("gone") else f"Backup stop-loss at {self.broker.name}")
         else:
             self.note(f"LIVE: {p['inst']['label']}: {p['qty']} left, the rest was sold outside the bot.")
-            self.backup(p)
+            self.backup(p, p.get("sl_trig"))
 
     def token_check(self):
         """Keep the Dhan token alive, and say so in time when it can't be renewed."""
@@ -1232,12 +1362,16 @@ class LiveDesk:
                 continue
             self.note(f"🔴 LIVE position restored after a restart: {p['qty']} × {p['inst']['label']}. The bot manages its exit again.")
 
-    def keep(self, pkey, bot_t, sl, rules):
-        """The bot moved its stop or changed an exit rule: remember it, for a restart."""
+    def keep(self, pkey, bot_t, sl, rules, px=None):
+        """The bot moved its stop or changed an exit rule: remember it, for a restart. px = the index price now."""
         with self.lock:
             ch = False
             for p in self.open_positions():
-                if p.get("pkey", p["sym"]) == pkey and p["bot_t"] == bot_t and (p["sl"] != sl or p.get("rules") != rules):
+                if p.get("pkey", p["sym"]) != pkey or p["bot_t"] != bot_t:
+                    continue
+                if px:
+                    p["spot_now"] = px
+                if p["sl"] != sl or p.get("rules") != rules:
                     p["sl"], p["rules"], ch = sl, rules, True
             if ch:
                 self.save()
@@ -1248,8 +1382,11 @@ class LiveDesk:
             p = next((x for x in self.state["positions"] if x["id"] == pid and x["status"] in ("open", "entering")), None)
             if not p:
                 raise BrokerError("No such open live position")
-            p.update(status="closed", exit_why="Closed in the broker app (forgotten)", t_out=now_ist().isoformat(timespec="seconds"),
-                     pnl=0.0, avg_out=None)
+            if p["status"] == "open":                      # its price is looked up in the broker's trade book (price_closed)
+                p["gone"] = p.get("gone", 0) + p["qty"]
+            _, avg, pnl = self.result(p)
+            p.update(status="closed", exit_why="Closed in the broker app", t_out=now_ist().isoformat(timespec="seconds"),
+                     pnl=pnl, avg_out=avg, qty=p.get("bought") or p["qty"])
             self.due.pop(pid, None)
             self.save()
         self.q.put(("maintain",))                          # cancels its backup stop, which could otherwise still sell

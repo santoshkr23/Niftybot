@@ -731,20 +731,29 @@ const lockBox = (x, lots) => !x ? '' : `<h3>SL lock <span class="mu">${esc(x.str
   `<p class="mu">When a trade is up by the first amount, its stop-loss moves past the entry to keep the second one. Both are per lot, estimated from the index.` +
   (x.at && lots > 1 ? ` For ${lots} NIFTY lots: at ₹${f(x.at * lots, 0)} profit, lock ₹${f(x.keep * lots, 0)}.` : '') + '</p>' +
   `<div class="lim"><label>When profit reaches (₹ a lot)<input type="number" inputmode="numeric" min="0" max="100000" step="1" data-lock="at" value="${Math.round(x.at)}"></label>` +
-  `<label>Lock the SL at profit of (₹ a lot)<input type="number" inputmode="numeric" min="0" max="100000" step="1" data-lock="keep" value="${Math.round(x.keep)}"></label></div>` +
+  `<label>Lock the SL at profit of (₹ a lot)<input type="number" inputmode="numeric" min="0" max="100000" step="1" data-lock="keep" value="${Math.round(x.keep)}"></label>` +
+  `<label>Profit lock: whole trade above (₹)<input type="number" inputmode="numeric" min="0" max="1000000" step="1" data-lock="big" value="${Math.round(x.big || 0)}"></label></div>` +
+  `<p class="mu">Profit lock (S10, S11, S12): once the whole trade is above this profit, the stop-loss moves there. It counts the lots of the real trade if there is one, else the paper lots.</p>` +
   `<div class="row"><button class="btn" data-locksave>Save SL lock</button></div>`;
 async function saveLock(b, box, done){
-  const [at, keep] = ['at', 'keep'].map(k => { const v = box.querySelector(`[data-lock=${k}]`).value.trim(); return v === '' ? NaN : +v; });
-  if (![at, keep].every(x => Number.isFinite(x) && x >= 0)) return alert('Use numbers, 0 or more.');
+  const [at, keep, big] = ['at', 'keep', 'big'].map(k => { const v = box.querySelector(`[data-lock=${k}]`).value.trim(); return v === '' ? NaN : +v; });
+  if (![at, keep, big].every(x => Number.isFinite(x) && x >= 0)) return alert('Use numbers, 0 or more.');
   if (at && keep >= at) return alert('The locked amount must be less than the profit that starts it.');
-  if (!confirm(at ? `Save SL lock for paper AND real trades?\n\nWhen profit reaches ₹${f(at, 0)} a lot, lock ₹${f(keep, 0)} a lot.` : 'Turn the SL lock OFF for paper AND real trades?')) return;
+  if (!confirm('Save for paper AND real trades?\n\n' + (at ? `When profit reaches ₹${f(at, 0)} a lot, lock ₹${f(keep, 0)} a lot.` : 'SL lock OFF.') + '\n' +
+    (big ? `When the whole trade is above ₹${f(big, 0)}, lock ₹${f(big, 0)}.` : 'Profit lock OFF.'))) return;
   b.disabled = true;
-  try { await post('/api/sllock', {at, keep}); toast('<b>SL lock saved</b>', 'up'); document.activeElement.blur(); done(); }
+  try { await post('/api/sllock', {at, keep, big}); toast('<b>SL lock saved</b>', 'up'); document.activeElement.blur(); done(); }
   catch (err) { if (err.message != 'login') alert('Not saved: ' + err.message); }
   finally { b.disabled = false; }
 }
 
 // ---- LIVE trading (real money)
+function askLive(msg){                              // capital or small letters and spaces are fine; never fail without a word
+  const w = prompt(msg);
+  if ((w || '').trim().toUpperCase() === 'LIVE') return true;
+  toast('<b>Nothing changed</b><br>Type LIVE in the box to confirm', 'dn');
+  return false;
+}
 let lvD = null;
 function liveStrats(d, R){                         // the same panel as on the Intraday page, but for real orders
   const op = grpOpen.lsg !== false, lots = d.lots || {}, off = d.strat_off || {}, stop = (last && last.sym_stop) || [];
@@ -847,7 +856,7 @@ $('live').addEventListener('click', async e => {
   const li = e.target.closest('[data-lsym]');
   if (li) {
     const sym = li.dataset.lsym, on = li.getAttribute('aria-pressed') !== 'true', n = on ? ((lvD && lvD.lots_was) || {})[sym] || 1 : 0;
-    if (on ? prompt(`REAL MONEY. Turn ${sym} ON with ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`) !== 'LIVE'
+    if (on ? !askLive(`REAL MONEY. Turn ${sym} ON with ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`)
            : !confirm(`Turn real money OFF for ${sym}, all strategies?\n\nIts paper trades go on. An open real trade is still sold by the bot.`)) return;
     li.disabled = true;
     try { await post('/api/live/lots', {sym, n, confirm: on ? 'LIVE' : ''}); }
@@ -858,10 +867,10 @@ $('live').addEventListener('click', async e => {
   const ll = e.target.closest('[data-llots]');
   if (ll) {
     const sym = ll.dataset.llots, n = +ll.dataset.n;
-    if (n > 0 && prompt(`REAL MONEY. ${sym}: ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`) !== 'LIVE') return;
+    if (n > 0 && !askLive(`REAL MONEY. ${sym}: ${n} lot${n > 1 ? 's' : ''} per real order?\n\nType LIVE to confirm:`)) return;
     if (n === 0 && !confirm(`Block real money for ${sym}?\n\nIts paper trades go on. An open real trade is still sold by the bot.`)) return;
     ll.disabled = true;
-    try { await post('/api/live/lots', {sym, n, confirm: n > 0 ? 'LIVE' : ''}); }
+    try { await post('/api/live/lots', {sym, n, confirm: n > 0 ? 'LIVE' : ''}); toast(`<b>${esc(sym)}: ${n ? n + ' real lot' + (n > 1 ? 's' : '') : 'real money blocked'}</b>`, n ? 'up' : 'dn'); }
     catch (err) { if (err.message != 'login') alert(err.message); }
     finally { loadLive(true); }
     return;
@@ -869,7 +878,7 @@ $('live').addEventListener('click', async e => {
   const lb = e.target.closest('[data-lstrat]');
   if (lb) {
     const n = +lb.dataset.lstrat, on = lb.getAttribute('aria-pressed') !== 'true';
-    if (on ? prompt(`REAL MONEY. Let S${n} place real orders when live trading is on?\n\nType LIVE to confirm:`) !== 'LIVE'
+    if (on ? !askLive(`REAL MONEY. Let S${n} place real orders when live trading is on?\n\nType LIVE to confirm:`)
            : !confirm(`Stop real money for S${n}?\n\nIts paper trades go on. If it has a real trade open, the bot still sells it.`)) return;
     lb.disabled = true;
     try { await post('/api/live/strat', {n, on, confirm: on ? 'LIVE' : ''}); tick(true); }
@@ -896,7 +905,7 @@ $('live').addEventListener('click', async e => {
   let url, body;
   if (a === 'on') {
     if (isOn) { if (!confirm('Turn LIVE trading OFF?\n\nOpen live positions are still exited by the bot.')) return; url = '/api/live/set'; body = {on: false}; }
-    else { const w = prompt('REAL MONEY. Turn LIVE trading on?\nEach BUY call will wait for you to press Place LIVE order.\n\nType LIVE to confirm:'); if (w !== 'LIVE') return; url = '/api/live/set'; body = {on: true, confirm: 'LIVE'}; }
+    else { if (!askLive('REAL MONEY. Turn LIVE trading on?\nEach BUY call will wait for you to press Place LIVE order.\n\nType LIVE to confirm:')) return; url = '/api/live/set'; body = {on: true, confirm: 'LIVE'}; }
   } else if (a === 'auto') {
     if (isAuto) { url = '/api/live/set'; body = {auto: false}; }
     else { const w = prompt('REAL MONEY, NO CONFIRMATION. Every BUY call will place a real order by itself.\n\nType AUTO to confirm:'); if (w !== 'AUTO') return; url = '/api/live/set'; body = {auto: true, confirm: 'AUTO'}; }

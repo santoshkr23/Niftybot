@@ -684,6 +684,13 @@ class LiveDesk:
         with self.lock:
             return [p for p in self.state["positions"] if p["status"] in ("open", "entering") and (sym is None or p["sym"] == sym)]
 
+    def lots_of(self, pkey):
+        """Lots of the real trade this strategy holds now (0 = none)."""
+        for p in self.open_positions():
+            if p.get("pkey", p["sym"]) == pkey:
+                return (p.get("bought") or p["qty"]) // max(1, p["inst"]["lot"])
+        return 0
+
     def today_stats(self):
         day = now_ist().date().isoformat()
         with self.lock:

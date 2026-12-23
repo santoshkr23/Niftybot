@@ -195,6 +195,7 @@ CFG = {
     "STRATEGY6": E("STRATEGY6", "1") == "1",
     "S6_SYMBOLS": {x.strip().upper() for x in E("S6_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
     "ORB_MIN": int(E("ORB_MIN", "15")),
+    "S6_SL_PCT": float(E("S6_SL_PCT", "0.2")),             # S6 stop at most this % of the index from the entry. 0 = middle of the range
     "S6_RR": float(E("S6_RR", "2")),
     "STRATEGY7": E("STRATEGY7", "1") == "1",
     "S7_SYMBOLS": {x.strip().upper() for x in E("S7_SYMBOLS", "NIFTY,BANKNIFTY,SENSEX").split(",") if x.strip()},
@@ -261,6 +262,9 @@ CFG = {
     "SL_LOCK_AT": float(E("SL_LOCK_AT", "2500")),
     "SL_LOCK_KEEP": float(E("SL_LOCK_KEEP", "250")),
     "SL_LOCK_STRATS": {int(x) for x in E("SL_LOCK_STRATS", "10,11").split(",") if x.strip().isdigit()},   # only 10, 11, 12
+    # profit lock of S10, S11 and S12 (paper and real): the whole trade goes above this profit in Rs -> the stop locks it. 0 = off
+    "PROFIT_LOCK": float(E("PROFIT_LOCK", "10000")),
+    "S10_STOP": E("S10_STOP", "far").strip().lower(),      # first stop of S10: "far" = other side of its 60-min range, "mid" = its middle
     "S9_SYMBOLS": {x.strip().upper() for x in E("S9_SYMBOLS", "NIFTY,BANKNIFTY").split(",") if x.strip()},
     "S9_RR": float(E("S9_RR", "0")),                         # 0 = no fixed target: the stop trails each candle
     "S9_MAX_RISK_PCT": float(E("S9_MAX_RISK_PCT", "0.12")),  # stop further than this % of price = skip
@@ -1530,6 +1534,16 @@ def limits_view():
     return [{"key": k, "label": lab, "value": CFG[k], "max": hi} for k, (lab, _, _, hi) in LIMITS.items()]
 
 
+def check_profit_lock(v):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        raise ValueError("Profit lock: not a number") from None
+    if not math.isfinite(v) or not 0 <= v <= 1_000_000:
+        raise ValueError("Profit lock: use 0 to 10,00,000 (0 = off)")
+    return v
+
+
 def check_sl_lock(at, keep):
     """(at, keep) as numbers, or ValueError with the reason."""
     try:
@@ -1548,22 +1562,26 @@ def load_sl_lock():
         with open(os.path.join(CFG["DATA_DIR"], "sl_lock.json"), encoding="utf-8") as f:
             d = json.load(f)
         CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"] = check_sl_lock(d["at"], d["keep"])
+        if d.get("big") is not None:                       # files from before the profit lock don't have it
+            CFG["PROFIT_LOCK"] = check_profit_lock(d["big"])
     except (OSError, ValueError, KeyError, TypeError):
         pass
 
 
-def set_sl_lock(at, keep, who):
-    """Check and save the SL lock (both amounts per lot). Raises ValueError."""
+def set_sl_lock(at, keep, who, big=None):
+    """Check and save the SL lock (both amounts per lot) and the profit lock (big, whole trade). Raises ValueError."""
     at, keep = check_sl_lock(at, keep)
+    big = CFG["PROFIT_LOCK"] if big is None else check_profit_lock(big)
     with PAUSE_LOCK:
         p = os.path.join(CFG["DATA_DIR"], "sl_lock.json")
         with open(p + ".tmp", "w", encoding="utf-8") as f:
-            json.dump({"at": at, "keep": keep, "by": who, "saved": now_ist().isoformat(timespec="seconds")}, f)
+            json.dump({"at": at, "keep": keep, "big": big, "by": who, "saved": now_ist().isoformat(timespec="seconds")}, f)
         os.replace(p + ".tmp", p)
-        CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"] = at, keep
-    log.info("SL lock changed by %s: %s -> %s a lot", who, at, keep)
+        CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"], CFG["PROFIT_LOCK"] = at, keep, big
+    log.info("SL lock changed by %s: %s -> %s a lot, profit lock %s", who, at, keep, big)
     tg_setting(who, "🔒 <b>SL lock " + (f"changed</b>\nWhen a trade is up ₹{at:,.0f} a lot, its stop locks ₹{keep:,.0f} a lot" if at else "OFF</b>") +
-            f"\n{sl_lock_names()}, paper and real trades")
+            f"\n{sl_lock_names()}, paper and real trades"
+            + (f"\nProfit lock: above ₹{big:,.0f} for the whole trade (S10, S11, S12)" if big else "\nProfit lock: off"))
 
 
 def sl_lock_names():
@@ -1571,7 +1589,7 @@ def sl_lock_names():
 
 
 def sl_lock_view():
-    return {"at": CFG["SL_LOCK_AT"], "keep": CFG["SL_LOCK_KEEP"], "strats": sl_lock_names()}
+    return {"at": CFG["SL_LOCK_AT"], "keep": CFG["SL_LOCK_KEEP"], "strats": sl_lock_names(), "big": CFG["PROFIT_LOCK"]}
 
 
 STRATS = {   # n: (short, what it does, setting that must be 1 in nifty-bot.env)
@@ -4204,7 +4222,7 @@ class Strategy6(PaperStrat):
     """Opening-range breakout (paper only), from the day-trader-skill repo (trader-entry + trader-exit).
     Range = the first ORB_MIN minutes. CE on the first 5-min candle that CLOSES above the range high (a wick is not
     enough); PE on the first close below the range low (the repo trades longs only; PE is the mirror for options).
-    Stop = range midpoint. Target S6_RR (2) x risk. Out by square-off. One trade a day."""
+    Stop = range midpoint, but at most S6_SL_PCT % from the entry (not in the repo). Target S6_RR (2) x risk. Out by square-off. One trade a day."""
     strat, tag, strat_name, short, rr_key, cfg_key = 6, TAG(6), "Strategy 6 (opening range)", "S6", "S6_RR", "STRATEGY6"
 
     @staticmethod
@@ -4241,8 +4259,11 @@ class Strategy6(PaperStrat):
         for d, lvl in ((1, hi), (-1, lo)):
             if (c["c"] - lvl) * d > 0:
                 self.used = True
-                return d, mid, f"Opening-range breakout: 5-min close {'above' if d == 1 else 'below'} the first " \
-                               f"{CFG['ORB_MIN']} min {'high' if d == 1 else 'low'} {lvl:,.2f} (range {lo:,.2f} - {hi:,.2f}, stop at its middle)", c["c"], t
+                far = c["c"] * CFG["S6_SL_PCT"] / 100
+                near = CFG["S6_SL_PCT"] > 0 and (c["c"] - mid) * d > far
+                return d, c["c"] - d * far if near else mid, f"Opening-range breakout: 5-min close {'above' if d == 1 else 'below'} the first " \
+                               f"{CFG['ORB_MIN']} min {'high' if d == 1 else 'low'} {lvl:,.2f} (range {lo:,.2f} - {hi:,.2f}, stop " + \
+                               (f"{CFG['S6_SL_PCT']:g} % from the entry)" if near else "at its middle)"), c["c"], t
         return None
 
     def rule_text(self):
@@ -4520,21 +4541,26 @@ class GrowwORB(PaperStrat):
     def EXIT_NOTE(self):
         at, keep = CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"]
         return "(needs a 1-min close past it)   No target: out at square-off" + (
-            f". Up ₹{at:,.0f} a lot: the stop locks ₹{keep:,.0f} a lot" if at and self.strat in CFG["SL_LOCK_STRATS"] else "")
+            f". Up ₹{at:,.0f} a lot: the stop locks ₹{keep:,.0f} a lot" if at and self.strat in CFG["SL_LOCK_STRATS"] else "") + (
+            f". Above ₹{CFG['PROFIT_LOCK']:,.0f} profit: the stop locks that" if CFG["PROFIT_LOCK"] else "")
 
     def sl_lock(self, px, live=True):
         """Price px puts the trade SL_LOCK_AT Rs a lot up: move the stop past the entry, from now on hit by a touch.
+        Above PROFIT_LOCK Rs for the whole trade (the lots of the real trade when there is one): the stop locks that profit.
         Real money follows: its exit is this trade's exit."""
         tr, at, keep = self.trade, CFG["SL_LOCK_AT"], CFG["SL_LOCK_KEEP"]
-        if not tr or not at or self.strat not in CFG["SL_LOCK_STRATS"]:
+        if not tr:
             return
         d, per_pt = 1 if tr["side"] == "CE" else -1, CFG["DELTA"] * self.inst["lot"]
-        if (px - tr["entry"]) * d * per_pt < at:
+        gain, lots = (px - tr["entry"]) * d * per_pt, tr.get("lots", self.inst["lots"])       # gain: Rs a lot
+        n = (LIVE.lots_of(self.pkey) if LIVE and not self.demo else 0) or lots
+        if CFG["PROFIT_LOCK"] and gain * n > CFG["PROFIT_LOCK"]:
+            keep = CFG["PROFIT_LOCK"] / n
+        elif not at or gain < at or self.strat not in CFG["SL_LOCK_STRATS"]:
             return
         new = tr["entry"] + d * keep / per_pt
         if (new - tr["sl"]) * d <= 1e-9:
             return                                     # never loosen the stop
-        lots = tr.get("lots", self.inst["lots"])
         tr["sl"], tr["lock"], tr["close_stop"] = new, keep * lots, False
         if self.paper:
             self.paper.trail(self.pkey, new, tr["lock"])
@@ -4631,7 +4657,7 @@ class GrowwORB(PaperStrat):
             if not tr.get("close_stop"):
                 return                                 # locked stop: a touch sells it (on_tick)
             if (cl - tr["sl"]) * d < 0:
-                self.out(self.close_trade(cl, f"Stoploss: candle closed {'below the range low' if d == 1 else 'above the range high'}"
+                self.out(self.close_trade(cl, f"Stoploss: candle closed {'below' if d == 1 else 'above'} the {self.stop_name(tr)}"
                                           f" {tr['sl']:,.2f}", now, live=live), notify)
             elif not live:                             # candles missed while the bot was off
                 self.sl_lock(c["h"] if d == 1 else c["l"], live=False)
@@ -4648,10 +4674,16 @@ class GrowwORB(PaperStrat):
         if sig:
             d, why = sig
             self.used = True
-            self.try_enter((d, r["lo"] if d == 1 else r["hi"], why, cl, now), notify)
+            self.try_enter((d, self.first_stop(d, r), why, cl, now), notify)
             if self.trade and self.trade["t"] == now:
                 self.trade.update(sl_only=True, close_stop=True, fib=[], tgt=cl + d * 100 * abs(cl - self.trade["sl"]))
                 self.keep_rules()
+
+    def first_stop(self, d, r):
+        return r["lo"] if d == 1 else r["hi"]
+
+    def stop_name(self, tr):
+        return "range low" if tr["side"] == "CE" else "range high"
 
     def rule(self, side, r, now):
         return None
@@ -4668,7 +4700,14 @@ class Strategy10(GrowwORB):
     """60-min breakout: the first 1-min close past the range, if the range is > GROWW_PCT % of the open and it comes
     before 12:00 (video: 648 trades, about 7,000 points; unfiltered 1,579 trades, 8,346 points, 51 % win rate)."""
     strat, tag, strat_name, short, cfg_key = 10, TAG(10), "Strategy 10 (Groww ORB 60-min breakout)", "S10", "STRATEGY10"
-    OR_MIN, RULE = 60, "first 1-min close past it, range > 0.5 %, before 12:00; stop = other side"
+    OR_MIN, RULE = 60, "first 1-min close past it, range > 0.5 %, before 12:00; stop = " + ("other side" if CFG["S10_STOP"] != "mid" else "middle of the range")
+
+    def first_stop(self, d, r):
+        """Not in the video: the middle of the range (one-year estimate: more profit and a smaller worst fall than the other side)."""
+        return super().first_stop(d, r) if CFG["S10_STOP"] != "mid" else (r["hi"] + r["lo"]) / 2
+
+    def stop_name(self, tr):
+        return super().stop_name(tr) if CFG["S10_STOP"] != "mid" else "stop"
 
     def rule(self, side, r, now):
         if not side:
@@ -6021,10 +6060,11 @@ def start_web():
             return jsonify({"error": "login"}), 401
         if request.method == "POST":
             body = button_body()
-            if not body or any(isinstance(body.get(k), bool) or not isinstance(body.get(k), (int, float)) for k in ("at", "keep")):
+            if not body or any(isinstance(body.get(k), bool) or not isinstance(body.get(k), (int, float)) for k in ("at", "keep")) or \
+                    isinstance(body.get("big"), bool) or not isinstance(body.get("big", 0), (int, float)):
                 return jsonify({"error": "bad request"}), 400
             try:
-                set_sl_lock(body["at"], body["keep"], "dashboard")
+                set_sl_lock(body["at"], body["keep"], "dashboard", body.get("big"))
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
         return jsonify(sl_lock_view())

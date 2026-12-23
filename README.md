@@ -394,7 +394,7 @@ None of these ever send a real order. Each has its own row in the Paper panel, s
 | # | Rule | 100-day replay (NIFTY, BANKNIFTY, SENSEX, 3 lots) |
 |---|---|---|
 | 5 | RSI support: 15-min RSI ≤ 35 at support + green candle back above it (mirror for PE). The GOLDM method from your chart | −₹1.08 lakh (gold: −₹43k in 10 weeks) |
-| 6 | Opening-range breakout (day-trader-skill repo): first 15 min; 5-min close above the high = CE, below the low = PE; stop at the middle, 2R | −₹2.81 lakh |
+| 6 | Opening-range breakout (day-trader-skill repo): first 15 min; 5-min close above the high = CE, below the low = PE; stop at the middle but at most `S6_SL_PCT` (0.2 %) from the entry, 2R (result: older test, middle stop) | −₹2.81 lakh |
 | 7 | 20-day level breakout (same repo): 5-min close above the 20-day closing high = CE, below the low = PE; 1.5 ATR stop, 2R | +₹3.9k |
 | 8 | Option SELLING: every Strategy 1 trade copied as a sale of the opposite ATM option (BUY CE → SELL PE), same entry and exit | see below |
 
@@ -450,4 +450,9 @@ changes and trades are always sent.
 stop moves past the entry to lock `SL_LOCK_KEEP` (Rs 250) a lot, and from then on a touch sells it. The amounts are
 estimates (spot points x `DELTA` x lot size). Change them on the Paper or Live page (saved in `sl_lock.json`, which wins
 over `nifty-bot.env`); 0 = off. The backup stop at the broker follows it. `SL_LOCK_STRATS=10,11` picks the strategies.
+
+**Profit lock** (S10, S11 and S12, paper and real money): once the whole trade is above `PROFIT_LOCK` (Rs 10,000), its stop locks
+that profit and a touch sells it. The lots are those of the real trade if there is one, else the paper lots. Same boxes, 0 = off.
+
+**First stop of S10** (`S10_STOP=far`): the other side of its 60-minute range, as in the video; `mid` = the middle of the range.
 
